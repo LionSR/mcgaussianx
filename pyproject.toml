@@ -11,7 +11,7 @@ license = {file = "LICENSE"}
 authors = [{name = "Sirui Lu"}]
 requires-python = ">=3.13"
 dependencies = [
-    "gaussianx @ git+https://github.com/LionSR/gaussianx@feat/sampled-registers",
+    "gaussianx @ git+https://github.com/LionSR/gaussianx",
     "jax>=0.12.1,!=0.12.2",
     "numpy>=2",
     "optax>=0.2.9,<0.3",

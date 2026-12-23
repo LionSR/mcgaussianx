@@ -59,7 +59,13 @@ class ClassicalField:
         return replace(self, contour=Contour(c.nodes.astype(dtype), c.weights.astype(dtype), *bounds))
 
     def _levels(self, x: Any) -> Array:
-        return jnp.linalg.eigvalsh(self.hopping(self.params, x))
+        h = self.hopping(self.params, x)
+        # On a GPU in single precision, about one matrix in 40000 of a batch comes out as NaN (JAX 0.12.1).
+        # Such a chain would never move again. The same matrix in another order and with a shift succeeds.
+        # The choice is made before the decomposition, so that derivatives stay finite as well.
+        failed = jnp.any(jnp.isnan(jnp.linalg.eigvalsh(jax.lax.stop_gradient(h))))
+        shift = jnp.where(failed, 0.3, 0.0).astype(h.real.dtype)
+        return jnp.linalg.eigvalsh(jnp.where(failed, h[::-1, ::-1], h) - shift * jnp.eye(len(h), dtype=h.dtype)) + shift
 
     def _occupation(self, levels: Array) -> Array:
         return jax.nn.sigmoid(-self.beta * (levels - self.mu))
