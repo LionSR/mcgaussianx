@@ -73,6 +73,8 @@ Lowest energy at every $\mu$, with the mean of two seeds for the mixed states. S
 | 0.5 | 2 | 4.22 | −214.26 | −213.11 | −213.92 |
 | 0.5 | 2.5 | 7.91 | −215.74 | −213.87 | −215.39 |
 
+At $m=0$ and $\mu=2.5$ the mean of the mixed state is beyond the largest published $\Delta N=8$.
+
 The transitions between two values of $\Delta N$ do not depend on a constant in the energy. For the mixed states the table has the $\mu$ at which the mean of $\Delta N$ is half way, from linear interpolation:
 
 | $m$ | state | 0 → 2 | 2 → 4 | 4 → 6 | 6 → 8 |
@@ -84,7 +86,9 @@ The transitions between two values of $\Delta N$ do not depend on a constant in 
 | | mixed species | 1.05 | 1.72 | 2.11 | 2.38 |
 | | fixed number | 1.87 | 2.23 | 2.76 | 2.74 |
 
-- **The published energies look like those of mixed species.** At $m=0$ our states of fixed number lie above the published energies for $\Delta N\ge2$, by up to 1.9 at $\Delta N=8$, and polynomials of degree 12 did not help. The mixed states lie 0.3 to 0.6 below the published ones at every $\mu$, similar to the 0.5 at $\Delta N=0$. Their last two transitions agree within 0.04 for both masses. The appendix of the paper allows parameters that mix the species, but its text treats $\Delta N$ as a conserved number. That only its mean is fixed there is our inference.
+- **The published states do not seem to conserve $\Delta N$.** The figure shows $E_0-\mu\Delta N/2$ against $\mu$ for every sector. The slopes of its lines give $\Delta N=2.000$, 4.016, 5.989, 8.006 at $m=0$ and 2.000, 4.000, 5.996, 8.014 in the massive case, with an error of the reading of about 0.0002. A state of fixed number gives integers, so these look like measured means. The appendix of the paper allows parameters that mix the species, but its text treats $\Delta N$ as a conserved number. That only the mean is fixed is our inference.
+- **Energies at $m=0$.** The mixed states lie 0.3 to 0.6 below the published energies at every $\mu$, similar to the 0.5 at $\Delta N=0$. Our states of fixed number lie above the published ones for $\Delta N\ge2$, by up to 1.9 at $\Delta N=8$. They are not the best states of fixed number: the extra fermions start on at most four chosen sites, which breaks the translation symmetry.
+- **Transitions.** The last two of the mixed states agree with the published ones within 0.1 for both masses. The values depend on the interpolation between five values of $\mu$.
 - **Not explained.** The first two transitions differ by 0.2 to 0.5. At $m=0.5$ and $\mu\le1$ the published energies are 0.3 to 0.4 below ours.
 - **Mass and constant.** The paper states $m=1$ for its massive case. We compare it with $m=0.5$ and subtract 32 from the published energies, half the number of sites. With $m=1$ in the Hamiltonian above, the first transition of our states of fixed number is at 2.5, far from the published 1.59; these runs are not part of this folder. This is also our inference, and the difference of the energies at small $\mu$ may mean that it is incomplete.
 
