@@ -1,6 +1,6 @@
 # mcgaussianx
 
-Monte Carlo in JAX for fermions, bosons, spins, gauge fields and mixtures of them. One part of a system is sampled; the part that is Gaussian for a given sample is integrated out exactly by Wick's theorem.
+Monte Carlo in JAX for fermions, bosons, spins, gauge fields and mixtures of them. One part of a system is sampled; the part that is Gaussian for a given sample is integrated out exactly by Wick's theorem. If no part is Gaussian, all parts are sampled together.
 
 | Package | Role |
 |---|---|
@@ -70,6 +70,31 @@ All blocks are accepted with the full weight. Step sizes are tuned in `warmup` a
 
 `mc.minimize` optimizes ground states and, with a temperature, free energies. `natural=True` follows imaginary time projected on the variational manifold.
 
+## Trace one part, or sample both
+
+| At a fixed sample, the other part is | Use | Fermions, bosons or links are |
+|---|---|---|
+| Gaussian | `ClassicalField`, or a `Conditional` of gaussianx | traced by Wick's theorem |
+| not Gaussian: it interacts, or a network correlates it | `sample_both(conditional, factor=...)` | sampled as a second field |
+| without any Gaussian description | an `Amplitude` of gaussianx on a dictionary of fields | sampled, any number of fields |
+
+`sample_both` keeps the parameters of the first state, so an optimization can start with the traced fermions and continue with the sampled ones:
+
+```python
+state = mc.sample_both(state, x="link", factor=network, params=q)     # configurations {"link": ..., "fermion": ...}
+state, chains, history = mc.minimize(state, H.sampled(), sampler, chains, optax.sgd(0.02), steps=200, draws=2,
+                                     natural=True, shift=1e-2, clip=5.0)
+```
+
+`mc.hopping` moves sampled fermions with amplitudes that depend on the other fields, such as a Peierls phase or a phonon coordinate. Without a factor both forms give the same energy, and the traced one has less noise.
+
+[`examples/links_and_fermions.py`](examples/links_and_fermions.py) does this for compact QED with two species on the 2×2 torus, with a gauge-invariant network of 32 hidden units. Energies of two seeds:
+
+| $g^2$ | fermions traced | fermions sampled, with the network | exact |
+|---|---|---|---|
+| 0.3 | −16.183(2), −16.180(2) | −16.5925(4), −16.5935(4) | −16.599 |
+| 1 | −13.684(4), −13.686(4) | −14.4260(10), −14.4256(10) | −14.450 |
+
 ## U(1) and SU(2) gauge fields with fermions
 
 `mcgaussianx.gauge` has lattice gauge theory in two dimensions with staggered fermions of any number of species. The links are not truncated, and there is no sign problem at any filling.
@@ -120,6 +145,7 @@ The orbitals are a polynomial of the covariant hopping matrix applied to the str
 | Script | Content |
 |---|---|
 | [`examples/spin_and_oscillator.py`](examples/spin_and_oscillator.py) | Rabi model, spin and coordinate in one chain, against exact diagonalization |
+| [`examples/links_and_fermions.py`](examples/links_and_fermions.py) | Compact QED with the fermions traced, then sampled with a neural factor, against exact diagonalization |
 | [`examples/gauge_links.py`](examples/gauge_links.py) | Z2 links coupled to fermions settle at flux π, as Lieb proved |
 | [`examples/renyi_with_netketx.py`](examples/renyi_with_netketx.py) | Rényi entropies of a gaussianx state, sampled by netketx |
 | [`benchmarks/`](benchmarks/README.md) | Comparisons with published results, and what is still open |
@@ -131,9 +157,11 @@ The orbitals are a polynomial of the covariant hopping matrix applied to the str
 - There is no replica exchange for `ClassicalField` yet. Close to a transition, start half of the chains ordered and half disordered and compare them by R-hat, as the Falicov-Kimball benchmark does.
 - Chains can be split over several GPUs by sharding the leading axis of `x0`. Use a mesh with `AxisType.Auto`. This was tried on two simulated CPU devices, not on real GPUs.
 - `NeuralGaussianPEPS` is experimental: optimizations from different seeds do not agree yet.
-- Two species of fermions that start from a Néel state miss its spin fluctuations. At strong coupling their energy is far above the exact one.
+- Two species of fermions that start from a Néel state miss its spin fluctuations. At strong coupling their energy is far above the exact one. `sample_both` with a factor can add them; this was tried on 2×2 only.
 - The SU(2) code is checked on one link, one plaquette without fermions, for gauge invariance, and against second-order perturbation theory at strong coupling. At intermediate coupling there is no exact reference with fermions, and the total energies of a published calculation differ from ours ([`benchmarks/su2_matter`](benchmarks/su2_matter/)).
 - `Smearing` networks can create a second maximum of the weight of the links that continued chains never visit. Start new chains at random configurations before trusting an energy, and compare R-hat. At weak coupling for SU(2) this test still fails.
+
+- `sample_both` needs a pure control, fermions in a Slater determinant or a paired state, and moves that conserve every particle number. Mixed states and traced bosons cannot be converted yet.
 
 ## Development
 

@@ -3,6 +3,7 @@
 - `Metropolis`, `Block`, `Independent`: chains and direct samples of configurations with named fields.
 - `flip`, `exchange`, `reflect`, `translate`, `shift`, `sphere`, `hamiltonian`, `independent`: moves of one field.
 - `ClassicalField`, `LocalSweep`: fermions coupled to a classical field, traced exactly.
+- `sample_both`, `hopping`: states and operators for fermions that are sampled together with the other fields.
 - `minimize`, `natural_gradient`, `imaginary_time_step`: optimization of variational states.
 - `estimate`, `jackknife`: means with errors that account for autocorrelation.
 - `mcgaussianx.gauge`: U(1) and SU(2) gauge theory with dynamical fermions in two dimensions.
@@ -13,6 +14,7 @@ States, operators and Wick's theorem come from `gaussianx`.
 """
 
 from .fields import ClassicalField
+from .joint import hopping, sample_both
 from .lowrank import LocalSweep
 from .moves import Move, exchange, flip, hamiltonian, independent, reflect, shift, sphere, translate
 from .optimize import imaginary_time_step, minimize, natural_gradient
@@ -32,12 +34,14 @@ __all__ = [
     "exchange",
     "flip",
     "hamiltonian",
+    "hopping",
     "imaginary_time_step",
     "independent",
     "jackknife",
     "minimize",
     "natural_gradient",
     "reflect",
+    "sample_both",
     "shift",
     "sphere",
     "translate",
