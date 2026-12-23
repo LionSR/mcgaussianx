@@ -72,7 +72,16 @@ All blocks are accepted with the full weight. Step sizes are tuned in `warmup` a
 
 ## Local updates without diagonalization
 
-`LocalSweep` obtains the change of the fermion determinant from a contour integral of the Green's function and updates that function by low-rank matrices. A sweep over $N$ sites costs $O(N^3)$ instead of $O(N^4)$. [`benchmarks/local_sweep/timing.py`](benchmarks/local_sweep/timing.py) compares it with one diagonalization per proposal.
+`LocalSweep` obtains the change of the fermion determinant from a contour integral of the Green's function and updates that function by low-rank matrices. A sweep over $N$ sites costs $O(N^3)$ instead of $O(N^4)$. Milliseconds per sweep and chain on an A100, in single precision with `delay=16` ([all timings](benchmarks/local_sweep/timing.csv)):
+
+| Lattice | Chains | `LocalSweep` | one diagonalization per proposal |
+|---|---|---|---|
+| 8 × 8 | 64 | 0.09 | 0.66 |
+| 8 × 8 | 512 | 0.06 | 0.28 |
+| 12 × 12 | 64 | 0.36 | 7.51 |
+| 12 × 12 | 512 | 0.27 | 4.82 |
+| 16 × 16 | 64 | 0.99 | not measured |
+| 16 × 16 | 512 | 0.84 | not measured |
 
 `Chains.drift` is the rounding error accumulated by these updates. A `RuntimeWarning` appears if it is so large that the weights must have been wrong, for instance because a level left the contour.
 
