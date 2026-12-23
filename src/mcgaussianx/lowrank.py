@@ -1,0 +1,228 @@
+r"""Local updates of a classical field coupled to fermions, without diagonalizing for every proposal.
+
+One proposal changes $h$ only on a few sites $S$, by a Hermitian block $\Delta$. With the Green's
+function $G(z)=(z-h)^{-1}$ the change of the fermionic weight is a contour integral around the spectrum,
+
+$$
+\ln\frac{Z'}{Z}=-\frac{\beta}{2\pi i}\oint dz\,f(z)\,\ln\det\left[1-G_{SS}(z)\Delta\right],
+$$
+
+with the Fermi function $f$, whose poles stay outside. The trapezoidal rule on the contour of Hale,
+Higham and Trefethen (SIAM J. Numer. Anal. 46, 2505 (2008)) converges exponentially, with a number of
+nodes that grows as the logarithm of $\beta$ times the bandwidth. A proposal then needs only
+$G_{SS}$ at the nodes, and an accepted one is a low-rank update of $G$. A sweep over $N$ sites costs
+$O(N^3)$ instead of $O(N^4)$, and consists of matrix products.
+"""
+
+from dataclasses import dataclass
+from typing import Any, NamedTuple
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+from jax import Array
+from scipy.special import ellipj, ellipkm1
+
+from .moves import Move
+
+__all__ = ["Contour", "LocalSweep", "contour"]
+
+
+class Contour(NamedTuple):
+    r"""Nodes in the upper half plane, relative to the chemical potential, and weights $w$ of $\mathrm{Im}\sum_n w_n\ln D(z_n)$."""
+
+    nodes: Array
+    weights: Array
+    beta: Array | float
+    """Inverse temperature for which the weights hold."""
+    radius: Array | float
+    r"""Bound on $|\epsilon-\mu|$ inside the contour."""
+
+
+def _fermi(z: np.ndarray, beta: float) -> np.ndarray:
+    decay = np.exp(-beta * np.abs(z.real) - 1j * beta * np.sign(z.real) * z.imag)
+    return np.where(z.real > 0, decay, 1) / (1 + decay)
+
+
+def _quadrature(beta: float, radius: float, half: int) -> tuple[np.ndarray, np.ndarray]:
+    """`2 * half` nodes on a contour between the levels in [-radius, radius] and the Matsubara frequencies."""
+    # In w = z^2 + m the squared levels fill [m, M] and the poles lie at w <= 0.
+    m = (np.pi / beta) ** 2
+    M = radius**2 + m
+    r = np.sqrt(M / m)
+    k, k1 = (r - 1) / (r + 1), 4 * r / (r + 1) ** 2  # modulus, and squared complementary modulus
+    K, K1 = ellipkm1(k1), ellipkm1(k**2)
+    t = -K + (np.arange(half) + 0.5) * 2 * K / half
+    # Jacobi functions of t + i K1 / 2 by the addition formulas.
+    s, c, d, _ = ellipj(t, k**2)
+    s1, c1, d1, _ = ellipj(K1 / 2, k1)
+    q = c1**2 + (k * s * s1) ** 2
+    sn = (s * d1 + 1j * c * d * s1 * c1) / q
+    cn = (c * c1 - 1j * s * d * s1 * d1) / q
+    dn = (d * c1 * d1 - 1j * k**2 * s * c * s1) / q
+    w = np.sqrt(m * M) * (1 / k + sn) / (1 / k - sn)
+    dw = np.sqrt(m * M) * 2 / k * cn * dn / (1 / k - sn) ** 2 * 2 * K / half
+    z = np.sqrt(w - m)
+    z = np.where(z.imag < 0, -z, z)
+    dz = dw / (2 * z)
+    # The other root of z^2 is moved to the upper half plane by complex conjugation.
+    nodes = np.concatenate((z, -z.conj()))
+    return nodes, -beta / np.pi * _fermi(nodes, beta) * np.concatenate((dz, dz.conj()))
+
+
+def contour(beta: float, radius: float, tolerance: float = 1e-7, *, nodes: int | None = None) -> Contour:
+    r"""Quadrature for levels with $|\epsilon-\mu|\le$ `radius`, accurate to `tolerance` when one level moves anywhere in it.
+
+    `radius` must bound the levels for every field that a chain can visit. Pass `nodes` to fix their
+    number, so that contours of several temperatures can be stacked; the tolerance is still checked.
+    """
+    levels = np.linspace(-radius, radius, 41)
+    exact = np.logaddexp(0, -beta * levels)
+    exact = exact[:, None] - exact
+    for half in range(4, 129, 2) if nodes is None else [nodes // 2]:
+        z, w = _quadrature(beta, 1.001 * radius, half)
+        ratio = (z[:, None, None] - levels[:, None]) / (z[:, None, None] - levels)
+        error = np.max(np.abs(np.einsum("n,nab->ab", w, np.log(ratio)).imag - exact))
+        if error < tolerance:
+            return Contour(jnp.asarray(z), jnp.asarray(w), beta, radius)
+    if nodes is not None:
+        raise ValueError(f"{nodes} nodes give an error of {error:.1e}, more than {tolerance:.1e}.")
+    raise ValueError(f"No contour reaches {tolerance:.1e} for beta * radius = {beta * radius:.3g}.")
+
+
+def _eigh(delta: Array) -> tuple[Array, Array]:
+    """Levels and modes of a Hermitian block, in closed form for one and two sites.
+
+    A GPU spends more time in a call of its solver library than in all other steps of a proposal.
+    """
+    if len(delta) == 1:
+        return delta[0].real, jnp.ones_like(delta)
+    if len(delta) > 2:
+        return jnp.linalg.eigh(delta)
+    a, b, c = delta[0, 0].real, delta[0, 1], delta[1, 1].real
+    angle = jnp.arctan2(2 * jnp.abs(b), a - c) / 2
+    phase = jnp.exp(-1j * jnp.angle(b)) if jnp.iscomplexobj(b) else jnp.where(b < 0, -1, 1).astype(b.dtype)
+    cos, sin = jnp.cos(angle), jnp.sin(angle)
+    half = jnp.hypot((a - c) / 2, jnp.abs(b))
+    modes = jnp.array([[cos, -sin], [sin * phase, cos * phase]])
+    return (a + c) / 2 + jnp.array([half, -half]), modes
+
+
+def _log_det_and_solve(g: Array, delta: Array) -> tuple[Array, Array]:
+    r"""$\ln\det(1-g\Delta)$ and $\Delta(1-g\Delta)^{-1}$ for blocks `g` at all nodes.
+
+    The logarithm is a sum over the eigenvalues of $\Delta$, added one at a time. Each of these
+    rank-one changes moves the levels in one direction, so that its phase stays within $(-\pi,\pi)$ and
+    the principal logarithm is the continuous one. The pivots of the elimination are the ratios of
+    the determinants before and after each change. They vanish only if a level lies on the contour.
+    """
+    d, Q = _eigh(delta)
+    modes = Q.conj().T
+    a = jnp.eye(len(d)) - (modes @ g @ Q) * d
+    rows = jnp.concatenate((a, jnp.broadcast_to(modes, a.shape)), axis=2)
+    log_det = jnp.zeros(len(g), a.dtype)
+    for j in range(len(d)):
+        pivot = rows[:, j, j]
+        log_det = log_det + jnp.log(pivot)
+        row = rows[:, j] / pivot[:, None]
+        rows = (rows - rows[:, :, j, None] * row[:, None]).at[:, j].set(row)
+    return log_det, (Q * d) @ rows[:, :, len(d) :]
+
+
+@dataclass(frozen=True, eq=False)
+class LocalSweep:
+    r"""`repeat` sweeps of a field of a `ClassicalField`, with low-rank updates.
+
+    A sweep proposes changes of random entries, on average at least one of each. A fixed order would not be
+    ergodic for `flip` where every proposal is accepted.
+
+    The leading axis of the field `on` counts its entries. A change of entry $e$ may alter $h(x)$
+    only within rows and columns `sites[e]`, for instance one site for an ion, the two ends of a link, or
+    both spin orbitals of a local moment. `move` is any move without gradient, applied to one entry. The
+    state must have a `contour`. After every `delay` proposals $G$ is updated by one matrix product; it is
+    computed from the levels of $h$ at the start of every sweep.
+    """
+
+    move: Move
+    sites: Any
+    on: str | None = None
+    repeat: int = 1
+    delay: int = 16
+
+    def replace(self, x: Any, value: Any) -> Any:
+        """The configuration `x` with a new value of the field."""
+        return value if self.on is None else {**x, self.on: value}
+
+    def validate(self, state: Any, x: Any) -> None:
+        """Raise an error if `sites`, or the contour of the state, do not fit the configuration `x`."""
+        if getattr(state, "contour", None) is None:
+            raise ValueError("LocalSweep needs a state with a contour, see ClassicalField.with_contour.")
+        value = x if self.on is None else x[self.on]
+        sites = np.asarray(self.sites)
+        if sites.ndim != 2 or len(sites) != len(value) or any(len(set(s)) < len(s) for s in sites.tolist()):
+            raise ValueError("`sites` needs one row of different sites for every entry of the field.")
+        if not np.isclose(state.contour.beta, state.beta, rtol=1e-5):
+            raise ValueError("The contour belongs to another temperature. Call with_contour after changing beta.")
+        h = np.asarray(state.hopping(state.params, x))
+        if np.max(np.abs(np.linalg.eigvalsh(h) - state.mu)) > state.contour.radius * (1 + 1e-5):
+            raise ValueError("A level lies outside the contour. Pass a larger radius to with_contour.")
+        for entry in range(len(value)):
+            piece, _ = self.move.propose(jax.random.key(entry), value[entry : entry + 1], self.move.scale, None)
+            new = np.asarray(state.hopping(state.params, self.replace(x, value.at[entry].set(piece[0]))))
+            changed = np.argwhere(~np.isclose(new, h, rtol=0, atol=1e-6))
+            if not np.isin(changed, sites[entry]).all():
+                raise ValueError(f"Entry {entry} changes the Hamiltonian outside sites {sites[entry].tolist()}.")
+
+    def advance(self, state: Any, scale: Array, x: Any, log_p: Array, key: Array):
+        """Sweep one chain; return the position, its log-probability and the acceptance."""
+        sites = jnp.asarray(self.sites)
+        n_entries, k = sites.shape
+        nodes = state.contour.nodes + state.mu
+        delay = min(self.delay, n_entries)
+        groups = -(-n_entries // delay)
+
+        def attempt(carry, inputs):
+            x, log_p, block = carry
+            slot, e, key = inputs
+            S = sites[e]
+            propose_key, accept_key = jax.random.split(key)
+            value = x if self.on is None else x[self.on]
+            piece, correction = self.move.propose(propose_key, value[e][None], scale, None)
+            new = self.replace(x, value.at[e].set(piece[0]))
+            delta = (state.hopping(state.params, new) - state.hopping(state.params, x))[S][:, S]
+            delta = (delta + delta.conj().T) / 2
+            columns = jax.lax.dynamic_slice_in_dim(block, slot * k, k, 2)
+            rows = jax.lax.dynamic_slice_in_dim(block, slot * k, k, 1)
+            log_det, middle = _log_det_and_solve(jax.lax.dynamic_slice_in_dim(rows, slot * k, k, 2), delta)
+            fermions = state.species * jnp.sum((state.contour.weights * log_det).imag)
+            field = state.beta * (state.potential(state.params, x) - state.potential(state.params, new))
+            change = fermions + field
+            accept = -jax.random.exponential(accept_key, (), log_p.dtype) < change + correction
+            block = block + jnp.where(accept, columns @ middle, 0) @ rows
+            x = jax.tree.map(lambda a, b: jnp.where(accept, a, b), new, x)
+            return (x, jnp.where(accept, log_p + change, log_p), block), accept
+
+        def group(carry, key):
+            x, log_p, G = carry
+            choice, key = jax.random.split(key)
+            entries = jax.random.randint(choice, (delay,), 0, n_entries)
+            # All changes of the group lie in the rows and columns B, so that G' = G + G[:, B] M G[B, :].
+            # The block [[G_BB, 1], [1, 0]] obeys the same update as G and turns its last corner into M.
+            B = sites[entries].ravel()
+            columns, rows = G[:, :, B], G[:, B, :]
+            b = len(B)
+            one = jnp.broadcast_to(jnp.eye(b, dtype=G.dtype), (len(G), b, b))
+            block = jnp.block([[columns[:, B], one], [one, jnp.zeros_like(one)]])
+            inputs = jnp.arange(delay), entries, jax.random.split(key, delay)
+            (x, log_p, block), accepted = jax.lax.scan(attempt, (x, log_p, block), inputs)
+            return (x, log_p, G + (columns @ block[:, b:, b:]) @ rows), jnp.sum(accepted)
+
+        def sweep(carry, key):
+            x, log_p = carry
+            levels, modes = jnp.linalg.eigh(state.hopping(state.params, x))
+            G = (modes / (nodes[:, None, None] - levels)) @ modes.conj().T
+            (x, log_p, _), accepted = jax.lax.scan(group, (x, log_p, G), jax.random.split(key, groups))
+            return (x, log_p), jnp.sum(accepted)
+
+        (x, log_p), accepted = jax.lax.scan(sweep, (x, log_p), jax.random.split(key, self.repeat))
+        return x, log_p, jnp.sum(accepted) / jnp.asarray(self.repeat * groups * delay, log_p.dtype)

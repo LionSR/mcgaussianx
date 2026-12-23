@@ -1,0 +1,42 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mcgaussianx"
+version = "0.1.0"
+description = "Monte Carlo for fermions, bosons, spins and gauge fields, with Gaussian registers integrated out"
+readme = "README.md"
+license = {file = "LICENSE"}
+authors = [{name = "Sirui Lu"}]
+requires-python = ">=3.13"
+dependencies = [
+    "gaussianx @ git+https://github.com/LionSR/gaussianx@feat/sampled-registers",
+    "jax>=0.12.1,!=0.12.2",
+    "numpy>=2",
+    "optax>=0.2.9,<0.3",
+    "scipy>=1.14",
+]
+
+[project.optional-dependencies]
+netket = ["netket>=3.23", "flax>=0.12"]
+examples = ["matplotlib>=3.10", "gaussianx[benchmarks]"]
+test = ["mcgaussianx[netket,examples]", "pytest>=8"]
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "D", "SIM", "RUF"]
+ignore = ["D102", "D417", "E501", "D105", "D107", "D203", "D205", "D213", "D400", "D401", "D413", "E731", "E741", "RUF001", "RUF002", "RUF003", "RUF012", "B905"]
+
+[tool.ruff.lint.per-file-ignores]
+"{tests,examples,benchmarks}/**" = ["D"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["error::DeprecationWarning:mcgaussianx", "error::FutureWarning:mcgaussianx"]

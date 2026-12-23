@@ -1,0 +1,17 @@
+"""Wavefunctions and density matrices with the methods `init` and `apply` of Flax and NetKet.
+
+- `KetModel`: a Gaussian or non-Gaussian ket of `gaussianx`.
+- `KernelModel`: a mixed or conditional state given by its kernel.
+- `NeuralBackflow`: determinants whose orbitals depend on the configuration through any network.
+- `NeuralThermofield`: purified thermal states with such orbitals.
+- `NeuralGaussianPEPS`: Gaussian tensor networks whose tensors depend on the configuration.
+  Its optimization is experimental: runs from different seeds do not agree yet.
+"""
+
+from .backflow import NeuralBackflow
+from .base import Model
+from .kets import KernelModel, KetModel
+from .peps import NeuralGaussianPEPS
+from .thermofield import NeuralThermofield
+
+__all__ = ["KernelModel", "KetModel", "Model", "NeuralBackflow", "NeuralGaussianPEPS", "NeuralThermofield"]

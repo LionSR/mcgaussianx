@@ -1,0 +1,16 @@
+lx,ly,down,up,U,quantity,value,error,source
+4,4,7,7,8,exact_total,-11.868,,Fig. 2 caption
+4,4,6,6,8,slater_jastrow_percent,3.6,0.0006,Table II
+4,4,6,6,8,backflow_percent,0.631,0.0008,Table II
+4,4,7,7,8,slater_jastrow_percent,5.4,0.002,Table II
+4,4,7,7,8,backflow_percent,1.156,0.002,Table II
+4,4,8,8,8,slater_jastrow_percent,5.9,0.002,Table II
+4,4,8,8,8,backflow_percent,2.714,0.005,Table II
+4,4,7,7,8,slater_jastrow_per_site,-0.702,0.00001,Table III
+4,4,7,7,8,backflow_per_site,-0.730,0.000008,Table III
+8,4,14,14,8,slater_jastrow_per_site,-0.719,0.00001,Table III
+8,4,14,14,8,backflow_per_site,-0.755,0.00004,Table III
+12,4,21,21,8,slater_jastrow_per_site,-0.722,0.00002,Table III
+12,4,21,21,8,backflow_per_site,-0.746,0.00005,Table III
+16,4,28,28,8,slater_jastrow_per_site,-0.722,0.00001,Table III
+16,4,28,28,8,backflow_per_site,-0.746,0.00006,Table III
