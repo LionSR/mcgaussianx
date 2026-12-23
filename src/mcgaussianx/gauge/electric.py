@@ -26,7 +26,7 @@ def laplacian(state: GaugeState | Between, theta: Array) -> Array:
     $\ln\det W'^\dagger\tilde W-\frac12\ln\det\tilde W^\dagger\tilde W$. With $X=(W'^\dagger W)^{-1}W'^\dagger$ and
     $A=W^\dagger\partial\tilde W$ its derivatives are $\mathrm{tr}X\partial\tilde W-\mathrm{Re\,tr}A$ and
     $\mathrm{tr}X\partial^2\tilde W-\mathrm{tr}(X\partial\tilde W)^2-\mathrm{Re\,tr}W^\dagger\partial^2\tilde W+\mathrm{Re\,tr}A^2-(\|\partial\tilde W\|^2-\|A\|^2)$.
-    They are summed over the species and added to those of $\ln\Psi_G$. Every term of the result is the
+    They are summed over the determinants and added to those of $\ln\Psi_G$. Every term of the result is the
     second derivative plus the square of the first.
     """
     bra, ket = (state.bra, state.ket) if isinstance(state, Between) else (state, state)
@@ -55,7 +55,7 @@ def _along_every_direction(f: Callable, origin: Array, batch: int | None = None)
 
 
 def _dense(bra: GaugeState, ket: GaugeState, theta: Array) -> list[tuple[Array, Array]]:
-    """The two derivatives per species for orbitals that depend on the links in any way."""
+    """The two derivatives per determinant for orbitals that depend on the links in any way."""
     matter, group = ket.matter, ket.matter.lattice.group
     origin = jnp.zeros((matter.lattice.n_links, group.dimension), theta.dtype)
     scales = [orthonormalizer(f) for f in matter.frames(ket.params, theta)]
@@ -91,10 +91,14 @@ def _local(bra: GaugeState, ket: GaugeState, theta: Array) -> list[tuple[Array, 
     $\sum a_{pq}T_p(H)\,\partial H\,T_q(H)$ and $2\sum b_{pqr}T_p\,\partial H\,T_q\,\partial H\,T_r$, so every trace needs only
     the blocks at the two sites of products such as $T_qD\,X\,T_p$. All links together cost as much as a few products
     of matrices of the size of the lattice.
+
+    The rows of a determinant belong to species and its columns to starts, and every pair has its own polynomial. The
+    last factor $T_q$ of a product therefore carries the index of a start, the first one that of a species.
     """
     matter, lattice, group = ket.matter, ket.matter.lattice, ket.matter.lattice.group
     ends, sites, colors = lattice.links, lattice.n_sites, group.colors
-    links, order = len(ends), ket.params["g"].shape[-1] - 1
+    links, size = len(ends), ket.params["g"].shape[-1]
+    order = size - 1
     slope, curvature = _hopping_derivatives(group, theta)
     hop = lattice.hop(theta)
 
@@ -105,6 +109,10 @@ def _local(bra: GaugeState, ket: GaugeState, theta: Array) -> list[tuple[Array, 
         square = v.reshape(sites, colors, sites, colors)[ends[:, :, None], :, ends[:, None, :]]
         return square.transpose(0, 1, 3, 2, 4).reshape(links, 2 * colors, 2 * colors)
 
+    def powers(matrices):
+        """$T_p$ applied to every matrix, at the ends of the links."""
+        return jnp.concatenate([chebyshev(hop, v, size, at_ends) for v in matrices])
+
     identity = jnp.eye(sites * colors, dtype=slope.dtype)
     T = chebyshev(hop, identity, 2 * order + 1, between_ends)
     p, q = np.indices((order + 1, order + 1))
@@ -114,20 +122,21 @@ def _local(bra: GaugeState, ket: GaugeState, theta: Array) -> list[tuple[Array, 
     trace = lambda u, v: jnp.einsum("lsij,lji->ls", u, v)
 
     values = []
-    species = zip(
-        ket.params["g"],
-        matter.starts(identity),
-        matter.frames(ket.params, theta),
-        bra.map(bra.params, theta),
-        strict=True,
+    determinants = zip(
+        matter.determinants(ket.params), matter.frames(ket.params, theta), bra.map(bra.params, theta), strict=True
     )
-    for g, start, frame, bra_orbitals in species:
+    for (g, starts), frame, bra_orbitals in determinants:
+        species = len(g)
+        first, second = (jnp.asarray(c, theta.dtype) for c in _divided_differences(order))
+        a = jnp.einsum("scn,npq->spcq", g, first).reshape(species * size, -1)
+        b = jnp.einsum("scn,npqr->spqcr", g, second).reshape(species * size, size, -1)
+        bare = jnp.kron(np.eye(species)[:, :, None, None, None], products)
+
         scale = orthonormalizer(frame)
         W = frame @ scale
-        a, b = (jnp.tensordot(g, jnp.asarray(c, theta.dtype), 1) for c in _divided_differences(order))
-        right, left, own = (
-            chebyshev(hop, v, order + 1, at_ends) for v in (start @ scale, _left_inverse(bra_orbitals, W).conj().T, W)
-        )
+        rows = np.cumsum([D.shape[1] for D in starts])[:-1]
+        right = powers([D @ R for D, R in zip(starts, jnp.split(scale, rows), strict=True)])
+        left, own = (powers(jnp.split(v, species)) for v in (_left_inverse(bra_orbitals, W).conj().T, W))
 
         def traces(blocks, a=a, b=b):
             r"""$\mathrm{tr}Y\partial\tilde W$ and $\mathrm{tr}Y\partial^2\tilde W-\mathrm{tr}(Y\partial\tilde W)^2$ from the blocks of $T_qD\,Y\,T_p$."""
@@ -142,7 +151,7 @@ def _local(bra: GaugeState, ket: GaugeState, theta: Array) -> list[tuple[Array, 
         one, two = traces(outer(right, left))
         norm_one, norm_two = traces(outer(right, own))
         change = jnp.einsum("pq,rt,tqlij->prlij", a.conj(), a, outer(right, right), optimize=True)
-        outside = products - outer(own, own)
+        outside = bare - outer(own, own)
         outside = jnp.einsum("lsij,prljk,lskm,prlmi->ls", slope, outside, slope, change, optimize=True)
         values.append((one - norm_one.real, two - norm_two.real - outside.real))
     return values

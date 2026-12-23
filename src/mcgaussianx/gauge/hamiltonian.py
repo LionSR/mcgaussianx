@@ -92,10 +92,12 @@ class KogutSusskind:
 
         The entries are complex. For a single state only `electric` has an imaginary part, whose mean is zero.
         `electric` is one number, `magnetic` has one
-        entry per plaquette, `hopping` one per link and `onsite` one per site.
+        entry per plaquette, `hopping` one per link, `onsite` one per site and `chemical` one per species.
         """
         n, c = self.lattice.n_sites, self.lattice.group.colors
-        moments = [m["G"].reshape(n, c, n, c) for m in state.moments(theta, theta)]
+        # A determinant of several species has one diagonal block for each.
+        blocks = [m["G"].reshape(-1, n * c, len(m["G"]) // (n * c), n * c) for m in state.moments(theta, theta)]
+        moments = [G[s, :, s].reshape(n, c, n, c) for G in blocks for s in range(len(G))]
         i, j = self.lattice.links.T
         U = self.lattice.group.matrix(theta)
         density = jnp.stack([jnp.einsum("xaxa->x", G) for G in moments])
@@ -108,10 +110,11 @@ class KogutSusskind:
         }
 
     def potential(self, theta: Array, density: Array) -> dict[str, Array]:
-        """Magnetic energy per plaquette and on-site energy per site, for a `density` of shape `(species, sites)`."""
+        """The terms `magnetic`, `onsite` from the mass, and `chemical`, for a `density` of shape `(species, sites)`."""
         return {
             "magnetic": self.magnetic * (1 - self.lattice.plaquette_traces(theta).real),
-            "onsite": jnp.sum((self.mass * self.lattice.signs + self.mu[:, None]) * density, axis=0),
+            "onsite": self.mass * self.lattice.signs * jnp.sum(density, axis=0),
+            "chemical": self.mu * jnp.sum(density, axis=1),
         }
 
     def local(self, state: Conditional | Between, theta: Array) -> Array:
@@ -122,6 +125,7 @@ class KogutSusskind:
         """Operators for `mc.minimize` with the fermions sampled too, for `mc.sample_both(state, x=links, on=on)`.
 
         The occupations are ordered by species, then sites, then colors. Their sum is this Hamiltonian.
+        For a `canted` state the sampler also needs moves of fermions between the species.
         """
         lattice, species = self.lattice, len(self.mu)
         colors = np.arange(lattice.group.colors)

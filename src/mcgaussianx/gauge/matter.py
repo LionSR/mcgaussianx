@@ -72,6 +72,12 @@ class GaugeMatter:
 
     Every species is a determinant at fixed angles. Two species that occupy opposite sublattices form a
     Neel state at strong coupling and miss its spin fluctuations; there the energy is well above the exact one.
+
+    With `canted`, two species share one determinant. At strong coupling every site is full with a superposition of
+    them, $\cos\varphi|1\rangle+\sin\varphi|2\rangle$ on the sites of the first species in `occupied` and
+    $\cos\varphi|1\rangle-\sin\varphi|2\rangle$ on the others: a canted antiferromagnet for different chemical
+    potentials. Each species has one polynomial for each of the two sets of sites. These states contain those without
+    `canted`, but only the mean of $N_1-N_2$ is fixed, not the number itself.
     """
 
     lattice: GaugeLattice
@@ -81,6 +87,13 @@ class GaugeMatter:
     """Map of the links that the fermions see: the orbitals are built from $h(U')$. It keeps Gauss's law."""
     dressing: LinkMap = Identity()
     r"""Map of the links whose loops enter $\Psi_G$."""
+    canted: bool = False
+    """Put two species into one determinant that mixes them."""
+
+    def __post_init__(self):
+        sites = sorted(x for o in self.occupied for x in o)
+        if self.canted and (len(self.occupied) != 2 or sites != list(range(self.lattice.n_sites))):
+            raise ValueError("A canted state needs two species that together occupy every site once.")
 
     @cached_property
     def _pairs(self) -> np.ndarray:
@@ -104,27 +117,43 @@ class GaugeMatter:
             value += p["plaquette"] * jnp.sum(b) + p["line"] @ line - b @ p["pair"][self._pairs] @ b / 2
         return value
 
-    def starts(self, identity: Array) -> tuple[Array, ...]:
-        """The columns of `identity` that every species occupies at strong coupling."""
+    def determinants(self, params: dict) -> list[tuple[Array, list[np.ndarray]]]:
+        """Coefficients and starts of every determinant.
+
+        The orbitals that start at the columns of `starts[c]` have the polynomial `coefficients[s, c]` for species `s`.
+        """
         colors = self.lattice.group.colors
-        return tuple(identity[:, (colors * np.array(o)[:, None] + np.arange(colors)).ravel()] for o in self.occupied)
+        identity = np.eye(self.lattice.n_sites * colors)
+        starts = [identity[:, (colors * np.array(o)[:, None] + np.arange(colors)).ravel()] for o in self.occupied]
+        if self.canted:
+            return [(params["g"], starts)]
+        return [(g[None, None], [D]) for g, D in zip(params["g"], starts, strict=True)]
 
     def frames(self, params: dict, theta: Array) -> tuple[Array, ...]:
-        """Occupied orbitals of every species, not normalized."""
-        size = self.lattice.n_sites * self.lattice.group.colors
+        """Occupied orbitals of every determinant, not normalized. The rows are ordered by species, sites, colors."""
         hop = self.lattice.hop(self.backflow(params["links"], self.lattice, theta))
-        identity = jnp.eye(size, dtype=jnp.result_type(theta, 1j))
-        starts = self.starts(identity)
-        return tuple(covariant_orbitals(c, hop, s) for c, s in zip(params["g"], starts, strict=True))
+        dtype = jnp.result_type(theta, 1j)
+
+        return tuple(
+            jnp.block(
+                [
+                    [covariant_orbitals(g, hop, jnp.asarray(D, dtype)) for g, D in zip(row, starts, strict=True)]
+                    for row in coefficients
+                ]
+            )
+            for coefficients, starts in self.determinants(params)
+        )
 
     def orbitals(self, params: dict, theta: Array) -> tuple[Array, ...]:
-        """One orthonormal frame per species."""
+        """One orthonormal frame per determinant."""
         return tuple(f @ orthonormalizer(f) for f in self.frames(params, theta))
 
-    def state(self, *, hopping: float = 0.2, flux: float = 0.0, key: Array | None = None) -> Conditional:
+    def state(
+        self, *, hopping: float = 0.2, flux: float = 0.0, cant: float = 0.0, key: Array | None = None
+    ) -> Conditional:
         r"""A state near strong coupling: $g(h)=1+$ `hopping` $h/4$, and $\beta=$ `flux` for $b_p$.
 
-        `key` draws the first parameters of the maps of the links, which start as the identity.
+        `cant` is the first value of $\pi/4-\varphi$ for a `canted` state. `key` draws the first parameters of the maps of the links, which start as the identity.
         """
         keys = jax.random.split(jax.random.key(0) if key is None else key)
         species, n = len(self.occupied), len(self.lattice.plaquettes)
@@ -140,7 +169,11 @@ class GaugeMatter:
         coefficients = jnp.zeros((species, self.degree + 1)).at[:, 0].set(1.0)
         if self.degree:
             coefficients = coefficients.at[:, 1].set(hopping)
-        target = Product((SlaterTarget(),) * species)
+        if self.canted:
+            angle = jnp.pi / 4 - cant
+            mixing = jnp.array([[jnp.cos(angle), jnp.cos(angle)], [jnp.sin(angle), -jnp.sin(angle)]])
+            coefficients = mixing[:, :, None] * coefficients
+        target = Product((SlaterTarget(),) * (1 if self.canted else species))
         control = {"loops": loops, "links": self.dressing.init(keys[0], self.lattice)}
         params = {"g": coefficients, "links": self.backflow.init(keys[1], self.lattice)}
         return GaugeState(Amplitude(control, self.log_loops), target, params, self.orbitals, self)

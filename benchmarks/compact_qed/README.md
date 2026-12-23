@@ -1,6 +1,6 @@
 # Compact QED in 2+1 dimensions
 
-Variational Monte Carlo for U(1) gauge fields and staggered fermions after Bender, Emonts and Cirac ([arXiv:2304.05916](https://arxiv.org/abs/2304.05916), Figs. 6 and 7), on the 8×8 torus with `mcgaussianx.gauge`.
+Variational Monte Carlo for U(1) gauge fields and staggered fermions after Bender, Emonts and Cirac ([arXiv:2304.05916](https://arxiv.org/abs/2304.05916), Figs. 6 and 7 and the study at finite density), on the 8×8 torus with `mcgaussianx.gauge`.
 
 $$
 H=\frac{g^2}{2}\sum_\ell E_\ell^2+g_\mathrm{mag}\sum_p(1-\cos\theta_p)-t\sum_{\ell\alpha}(\psi^\dagger_\alpha e^{i\theta}\psi_\alpha+\mathrm{h.c.})
@@ -51,6 +51,43 @@ Two species on the 2×2 torus, by exact diagonalization in the electric basis wi
 
 The maps remove 73% to 85% of the error of the energy. At $g^2=1$ they increase the error of the flux from 0.012 to 0.036. On 8×8 the shifts of the flux have the same signs.
 
+## Finite density, $t=1$, $g_\mathrm{mag}=-1$
+
+The paper adds $-\frac\mu2(N_1-N_2)$ for one fermion per site and compares the energies for $\Delta N=N_1-N_2=0,2,\dots,8$. We use two kinds of states at $g^2=0.4$, the published value 0.2 in our convention:
+
+- **Fixed number:** each species is a determinant, and up to four sites move from species 2 to species 1.
+- **Mixed species** (`GaugeMatter(..., canted=True)`): one determinant mixes the species. Only the mean of $\Delta N$ is fixed.
+
+Lowest energy at every $\mu$, with the mean of two seeds for the mixed states. Statistical errors are at most 0.015.
+
+| $m$ | $\mu$ | mean $\Delta N$, mixed | energy, mixed | energy, fixed number | energy, published |
+|---|---|---|---|---|---|
+| 0 | 0.5 | 0.68 | −208.04 | −207.97 | −207.55 |
+| 0 | 1 | 1.86 | −208.36 | −207.97 | −208.05 |
+| 0 | 1.5 | 3.49 | −209.02 | −208.14 | −208.55 |
+| 0 | 2 | 6.07 | −210.19 | −208.80 | −209.74 |
+| 0 | 2.5 | 10.14 | −212.18 | −209.80 | −211.60 |
+| 0.5 | 0.5 | 0.30 | −213.02 | −212.98 | −213.45 |
+| 0.5 | 1 | 0.87 | −213.15 | −212.98 | −213.45 |
+| 0.5 | 1.5 | 2.04 | −213.52 | −212.98 | −213.45 |
+| 0.5 | 2 | 4.22 | −214.26 | −213.11 | −213.92 |
+| 0.5 | 2.5 | 7.91 | −215.74 | −213.87 | −215.39 |
+
+The transitions between two values of $\Delta N$ do not depend on a constant in the energy. For the mixed states the table has the $\mu$ at which the mean of $\Delta N$ is half way, from linear interpolation:
+
+| $m$ | state | 0 → 2 | 2 → 4 | 4 → 6 | 6 → 8 |
+|---|---|---|---|---|---|
+| 0 | published | 0.42 | 1.56 | 1.75 | 2.14 |
+| | mixed species | 0.64 | 1.35 | 1.79 | 2.11 |
+| | fixed number | 1.33 | 1.84 | 2.51 | 2.57 |
+| 0.5 | published | 1.59 | 1.94 | 2.12 | 2.41 |
+| | mixed species | 1.05 | 1.72 | 2.11 | 2.38 |
+| | fixed number | 1.87 | 2.23 | 2.76 | 2.74 |
+
+- **The published energies look like those of mixed species.** At $m=0$ our states of fixed number lie above the published energies for $\Delta N\ge2$, by up to 1.9 at $\Delta N=8$, and polynomials of degree 12 did not help. The mixed states lie 0.3 to 0.6 below the published ones at every $\mu$, similar to the 0.5 at $\Delta N=0$. Their last two transitions agree within 0.04 for both masses. The appendix of the paper allows parameters that mix the species, but its text treats $\Delta N$ as a conserved number. That only its mean is fixed there is our inference.
+- **Not explained.** The first two transitions differ by 0.2 to 0.5. At $m=0.5$ and $\mu\le1$ the published energies are 0.3 to 0.4 below ours.
+- **Mass and constant.** The paper states $m=1$ for its massive case. We compare it with $m=0.5$ and subtract 32 from the published energies, half the number of sites. With $m=1$ in the Hamiltonian above, the first transition of our states of fixed number is at 2.5, far from the published 1.59; these runs are not part of this folder. This is also our inference, and the difference of the energies at small $\mu$ may mean that it is incomplete.
+
 ## Limits
 
 - With maps, the optimization is less stable than without. On 2×2 at $g^2=1$ one of two seeds diverged in the 1500-step run and left no data, when the regularization of the metric was reduced to $10^{-3}$.
@@ -65,8 +102,10 @@ python compact_qed.py run two_flavors --g2 1.0           # about 100 s on one A1
 python compact_qed.py run pure_gauge --g2 0.5 --maps
 python compact_qed.py run two_flavors --g2 0.3 --maps --steps 150 --mixed-above 0
 python compact_qed.py run two_flavors --g2 1.0 --L 2 --chains 2048 --maps --step 0.03
+python compact_qed.py run finite_density --g2 0.4 --draws 32 --mu 1.5         # species mixed, about 220 s
+python compact_qed.py run finite_density --g2 0.4 --draws 32 --imbalance 4    # fixed number
 python compact_qed.py collect data
 python plot.py data figure.pdf
 ```
 
-`published.csv` holds the numbers read from the vector graphics of the two papers. `data/results.csv` has every completed run, including error bars, R-hat and the variance of the local energy.
+`published.csv` holds the numbers read from the vector graphics of the two papers, and `published_density.csv` those at finite density after the changes described above. `data/density.csv` has the comparison at finite density. `data/results.csv` has every other completed run, including error bars, R-hat and the variance of the local energy.
