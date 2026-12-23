@@ -1,0 +1,219 @@
+r"""Compact QED in 2+1 dimensions, arXiv:2304.05916: Figs. 6 and 7 on the 8x8 lattice.
+
+`pure_gauge` is the ground-state energy of H = g^2/2 sum E^2 + 1/g^2 sum (1 - cos theta_p). `two_flavors` is
+<cos theta_p> with two species at half filling, t = 1 and g_mag = -1. The two species start from the two
+sublattices, which is a Neel state at strong coupling. Chains start half ordered and half random, except at
+weak coupling, where random chains stay in sectors of the flux that they cannot leave.
+
+With `--maps`, the loops of Psi_G and the hopping matrix of the fermions contain links from a gauge-equivariant
+network. This goes beyond the paper. Double precision is needed: the norm of the polynomial g is free, and
+rounding errors make it drift.
+
+    python compact_qed.py run pure_gauge --g2 1.0      # about a minute on an A100
+    python compact_qed.py collect data
+"""
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import optax
+from gaussianx import experiment as ex
+
+import mcgaussianx as mc
+from mcgaussianx.gauge import GaugeLattice, GaugeMatter, KogutSusskind, Smearing
+
+HERE = Path(__file__).parent
+PERIOD = 2 * np.pi
+
+
+def problem(args) -> tuple[GaugeLattice, KogutSusskind, GaugeMatter, float]:
+    """Lattice, Hamiltonian, ansatz, and the sign of the magnetic coupling."""
+    lattice = GaugeLattice((args.L, args.L))
+    odd, even = (tuple(int(x) for x in np.flatnonzero(lattice.signs == s)) for s in (-1, 1))
+    if args.model == "pure_gauge":
+        occupied, magnetic, t, degree = (odd,), 1 / args.g2, 0.0, 0
+    else:
+        occupied, magnetic, t, degree = (odd, even), -1.0, 1.0, args.degree
+    couplings = (jnp.asarray(float(v)) for v in (args.g2, magnetic, t, 0.0))
+    H = KogutSusskind(lattice, *couplings, jnp.zeros(len(occupied)))
+    maps = {}
+    if args.maps:
+        maps["dressing"] = Smearing(1, 4)
+        if args.model == "two_flavors":
+            maps["backflow"] = Smearing(1, 4)
+    return lattice, H, GaugeMatter(lattice, occupied, degree, **maps), magnetic
+
+
+def ordered(lattice: GaugeLattice, magnetic: float) -> jax.Array:
+    """Links with flux 0 or pi through every plaquette, whichever lowers the magnetic energy."""
+    links = np.zeros(lattice.n_links)
+    if magnetic < 0:
+        row = lattice.links[lattice.n_sites :, 0] // lattice.shape[1]
+        links[lattice.n_sites :] = np.pi * (row % 2)
+    return jnp.asarray(links)
+
+
+def run(args) -> None:
+    lattice, H, matter, magnetic = problem(args)
+    # The frequencies of the pure gauge field do not depend on g, and the width of the flux scales like this.
+    flux = np.sign(magnetic) * min(0.4 * np.sqrt(abs(magnetic) / args.g2), abs(magnetic) / (2 * args.g2))
+    state = matter.state(hopping=min(1.0, 1 / args.g2), flux=float(flux))
+    n = lattice.n_links
+    sampler = mc.Metropolis(
+        [
+            mc.Block(mc.translate(period=PERIOD, single=True), repeat=2 * n),
+            mc.Block(mc.shift(lattice.cuts, 1.0, period=PERIOD), repeat=4),
+            mc.Block(mc.shift(lattice.flux_quanta, period=PERIOD), repeat=8),
+        ]
+    )
+    key = jax.random.key(args.seed)
+    x = jnp.tile(ordered(lattice, magnetic), (args.chains, 1))
+    mixed = args.g2 >= args.mixed_above
+    if mixed:
+        x = x.at[args.chains // 2 :].set(lattice.random(key, (args.chains - args.chains // 2,)))
+    clock = time.perf_counter()
+    chains = sampler.warmup(state, sampler.init(key, state, x), args.warmup)
+    history = []
+    longest = min(args.step, 0.8 * float(H.longest_step))
+    for step, shift in ((longest, 1e-2), (longest, 1e-3), (longest / 4, 1e-3)):
+        state, chains, h = mc.minimize(
+            state,
+            (H,),
+            sampler,
+            chains,
+            optax.sgd(step),
+            steps=args.steps // 3,
+            draws=1,
+            natural=True,
+            shift=shift,
+            chunk=args.chunk,
+        )
+        history.append(np.asarray(h.value))
+    # New chains for the final state, so that the result does not remember the optimization.
+    chains = sampler.warmup(state, sampler.init(jax.random.fold_in(key, 1), state, x), 2 * args.warmup)
+
+    def observe(state, theta):
+        terms = {k: jnp.sum(v) for k, v in H.densities(state, theta).items()}
+        imaginary = sum(terms.values()).imag
+        terms = {k: v.real for k, v in terms.items()}
+        traces = lattice.plaquette_traces(theta)
+        flux = jnp.sum(jnp.angle(traces * np.sign(magnetic))) / PERIOD
+        return {
+            **terms,
+            "energy": sum(terms.values()),
+            "imaginary": imaginary,
+            "cos": jnp.mean(traces.real),
+            "sector": jnp.round(flux) ** 2,
+        }
+
+    chains, values = sampler.run(state, chains, args.draws, thin=args.thin, observe=observe)
+    row = {
+        "model": args.model,
+        "L": args.L,
+        "g2": args.g2,
+        "degree": matter.degree,
+        "maps": args.maps,
+        "steps": args.steps,
+        "step": longest,
+        "chains": args.chains,
+        "seed": args.seed,
+        "mixed_start": mixed,
+    }
+    for name, v in values.items():
+        e = mc.estimate(np.asarray(v, float))
+        numbers = {name: e.mean, f"{name}_error": e.error, f"{name}_rhat": e.rhat}
+        # A term that is identically zero has no error. Chains that are stuck at different values keep theirs.
+        row |= {k: None if np.ptp(v) == 0 and not np.isfinite(n) else n for k, n in numbers.items()}
+    row["variance"] = float(np.var(values["energy"]) + np.mean(np.asarray(values["imaginary"]) ** 2))
+    row["drift_of_energy"] = float(
+        history[-1][: len(history[-1]) // 2].mean() - history[-1][len(history[-1]) // 2 :].mean()
+    )
+    row["acceptance"] = [round(float(a), 3) for a in chains.acceptance]
+    row["seconds"] = round(time.perf_counter() - clock, 1)
+    args.out.mkdir(parents=True, exist_ok=True)
+    (
+        args.out / f"{args.model}_L{args.L}_g{args.g2:g}_d{matter.degree}{'_maps' * args.maps}_s{args.seed}.json"
+    ).write_text(json.dumps(row, indent=1) + "\n")
+    print(json.dumps(row), flush=True)
+
+
+def collect(args) -> None:
+    """Write `results.csv`, with the published values next to every point that has one."""
+    published = {}
+    for r in ex.read_rows(HERE / "published.csv"):
+        # The horizontal axis of the flux figure is half the coupling of the Hamiltonian, see README.md.
+        g2 = float(r["g2"]) * (2 if r["quantity"] == "two_flavors" else 1)
+        published[r["quantity"], int(r["L"]), round(g2, 4)] = r["value"]
+    references = {
+        "pure_gauge": ("energy", ("pure_gauge", "pure_gauge_periodic_gaussian")),
+        "two_flavors": ("cos", ("two_flavors", "determinantal_monte_carlo")),
+    }
+    names = [
+        "model",
+        "L",
+        "g2",
+        "maps",
+        "degree",
+        "steps",
+        "step",
+        "chains",
+        "seed",
+        "mixed_start",
+        "energy",
+        "energy_error",
+        "energy_rhat",
+        "variance",
+        "cos",
+        "cos_error",
+        "cos_rhat",
+        "sector",
+        "sector_error",
+        "sector_rhat",
+        "drift_of_energy",
+        "compared",
+        "published",
+        "reference",
+    ]
+    rows = [json.loads(p.read_text()) for p in args.data.glob("*.json")]
+    table = []
+    for r in sorted(rows, key=lambda r: (r["model"], r["L"], r["maps"], r["g2"], r["degree"], r["seed"])):
+        observable, sources = references[r["model"]]
+        values = (published.get((source, r["L"], round(r["g2"], 4)), "") for source in sources)
+        r |= {"compared": observable, **dict(zip(("published", "reference"), values, strict=True))}
+        table.append([f"{v:.6g}" if isinstance(v, float) else v for v in (r.get(k, "") for k in names)])
+    ex.write_rows(args.data / "results.csv", table, names)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(required=True)
+    r = commands.add_parser("run")
+    r.add_argument("model", choices=("pure_gauge", "two_flavors"))
+    r.add_argument("--g2", type=float, required=True)
+    r.add_argument("--L", type=int, default=8)
+    r.add_argument("--degree", type=int, default=6, help="degree of the polynomial of the hopping matrix")
+    r.add_argument("--maps", action="store_true", help="add gauge-equivariant maps of the links")
+    r.add_argument("--mixed-above", type=float, default=0.4, help="g2 from which half of the chains start at random")
+    r.add_argument("--chains", type=int, default=512)
+    r.add_argument("--warmup", type=int, default=100)
+    r.add_argument("--steps", type=int, default=300)
+    r.add_argument(
+        "--step", type=float, default=0.1, help="imaginary time per step, shorter where it would be unstable"
+    )
+    r.add_argument("--draws", type=int, default=8)
+    r.add_argument("--thin", type=int, default=5)
+    r.add_argument("--chunk", type=int, default=64)
+    r.add_argument("--seed", type=int, default=0)
+    r.add_argument("--out", type=Path, default=HERE / "data")
+    r.set_defaults(call=run)
+    c = commands.add_parser("collect")
+    c.add_argument("data", type=Path)
+    c.set_defaults(call=collect)
+    args = parser.parse_args()
+    with jax.enable_x64():
+        args.call(args)

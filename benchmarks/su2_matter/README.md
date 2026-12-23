@@ -1,0 +1,81 @@
+# SU(2) gauge theory with staggered fermions
+
+Variational Monte Carlo for SU(2) links and one species of staggered fermions with two colors, after [arXiv:2607.26131](https://arxiv.org/abs/2607.26131), on the line $\lambda=4/g^2$ with $t=1$, $m=0.5$.
+
+$$
+H=\frac{g^2}{2}\sum_\ell E_\ell^2+\lambda\sum_p(1-\cos B_p)+\frac t2\,(\text{hopping with staggered signs})+m\sum_x(-1)^x n_x
+$$
+
+## Comparison with the released data
+
+The single terms agree at weak and intermediate coupling on 8×8. The total energies and the strong-coupling results do not.
+
+Values on the 8×8 torus, energies per site, this package / [released data](https://doi.org/10.5281/zenodo.21649862) of Fig. 9. Statistical errors of this package are at most 0.0025.
+
+| $g^2$ | $\langle\cos B_p\rangle$ | magnetic energy | electric energy of $\Psi_G$ | mass and hopping |
+|---|---|---|---|---|
+| 0.365 | 0.863 / 0.859 | 1.503 / 1.530 | 1.255 / 1.158 | −1.084 / −1.061 |
+| 0.632 | 0.764 / 0.764 | 1.492 / 1.494 | 1.088 / 1.035 | −1.078 / −1.060 |
+| 1.155 | 0.568 / 0.564 | 1.498 / 1.484 | 0.737 / 0.728 | −1.064 / −1.054 |
+| 2.828 | 0.166 / 0.158 | 1.179 / 1.195 | 0.119 / 0.104 | −1.010 / −1.038 |
+| 6.325 | 0.035 / 0.040 | 0.610 / 0.611 | 0.011 / 0.011 | −0.915 / −1.026 |
+| 20 | 0.003 / −0.002 | 0.199 / 0.199 | 0.000 / 0.002 | −0.713 / −0.961 |
+
+- On 8×8 and for $g^2\le2.8$ the fermion terms agree within 3% and $\langle\cos B_p\rangle$ within 0.01. The electric energy of $\Psi_G$ is 1% to 14% higher here.
+- For $g^2\ge6.3$ the released fermion energies on 8×8 are 12% and 35% lower than ours. At $g^2=20$ ours is −0.713 for all three sizes and agrees with perturbation theory below.
+- On 4×4 the differences are larger. At $g^2=1.155$ we find 0.570 / 0.525 for $\langle\cos B_p\rangle$, 0.731 / 0.586 for the electric energy of $\Psi_G$ and 1.489 / 1.647 for the magnetic energy.
+- The released row for 4×4 and $g^2=20$ carries the labels $t=0.1$ and $m=1$, but its values do not fit these parameters. We do not use it. We did not compute the released points at $g^2=0.1$.
+
+### Total energy
+
+The column `E_total_n` of Fig. 9 is the sum of the four terms above and leaves out the electric energy from derivatives of the fermion state. The full energy is released with Fig. 6. The table has ours without maps / the mean of the last five cycles there, per site and with the constant $2\lambda$:
+
+| $g^2$ | 4×4 | 6×6 | 8×8 |
+|---|---|---|---|
+| 0.365 | 1.680 / 1.691 | 1.696 / 1.649 | 1.697 / 1.638 |
+| 0.632 | 1.537 / 1.540 | 1.541 / 1.498 | 1.541 / 1.481 |
+| 1.155 | 1.233 / 1.269 | 1.234 / 1.196 | 1.235 / 1.178 |
+| 2.828 | 0.414 / 0.387 | 0.415 / 0.322 | 0.415 / 0.304 |
+
+**The energies at $g^2=2.8$ disagree, and we do not know why.** On 4×4 the released energy is 0.387. Our state with maps has 0.4125, and its local energy has a standard deviation of only 0.004 per site, so a ground state at 0.387 is very unlikely for the Hamiltonian above. The released energies per site also fall with the size of the lattice, by 0.08 from 4×4 to 8×8, while ours change by less than 0.001. At weaker coupling the released energies on 8×8 are 3% to 5% below ours. There a better ansatz could explain it, because our maps lower the energy on 4×4 by a similar amount.
+
+## Strong coupling
+
+Energies per site for $g^2=20$ on 4×4, without the constant $\lambda$:
+
+| $t$ | $m$ | this package | second order in $t$ | Table I, algorithm | Table I, perturbation theory |
+|---|---|---|---|---|---|
+| 0.5 | 1.0 | −1.0265 | −1.0263 | −1.0626(53) | −1.0668 |
+| 0.2 | 1.0 | −1.0045 | −1.0042 | −1.0104(9) | −1.0107 |
+| 0.1 | 1.0 | −1.0014 | −1.0011 | −1.0026(2) | −1.0027 |
+| 0.5 | 0.5 | −0.5296 | −0.5294 | −0.5756(95) | −0.5669 |
+
+The column "second order" is $-m-t^2/(3g^2/8+2m)$ from the Hamiltonian above. We checked the shift of one link by a separate exact diagonalization, which is not part of this folder. It is half of the published formula when $m\ll g^2$: the state $U_{ab}|0\rangle$ has norm $1/\sqrt2$, and Appendix C of the paper treats it as normalized.
+
+The energies of the algorithm in Table I are 5 to 7 standard errors below ours. They agree within 1.2 standard errors with $-m-t^2/(3g^2/32+2m)$, in which the electric energy of a link is four times smaller. This may be a hint to the origin of both disagreements, but we have not found the reason.
+
+## Equivariant maps
+
+With `--maps`, the fermions and $\Psi_G$ see links from a gauge-equivariant network. This goes beyond the paper. Energies per site on 4×4, with the constant $\lambda$:
+
+| $g^2$ | without maps | with maps | variance without | variance with |
+|---|---|---|---|---|
+| 0.632 | 1.5370(18) | 1.4745(7) | 3.4 | 0.54 |
+| 1.155 | 1.2331(12) | 1.2012(4) | 1.6 | 0.2 |
+| 2.828 | 0.41439(22) | 0.41248(6) | 0.048 | 0.0036 |
+| 6.325 | −0.14304(3) | −0.14313(2) | 0.001 | 0.00052 |
+| 20 | −0.41560(1) | −0.41560(1) | 6.3e-06 | 6.7e-06 |
+
+At $g^2=0.632$ three seeds agree within their errors. At $g^2=0.365$ there is no valid result with maps. In all three seeds some chains that start at random configurations stay in a region of high energy where $|\Psi_G|^2$ of the network is as large as in the normal region. Their rows in `data/results.csv` have R-hat above 9. Chains that only continue from the optimization do not show this.
+
+## Commands
+
+```sh
+python su2_matter.py run --g2 2.828427 --L 8       # about 140 s on one A100
+python su2_matter.py run --g2 2.828427 --L 4 --maps
+python su2_matter.py collect data
+```
+
+Every stage of the optimization and the final sampling start new chains, half of them at random configurations. One random seed per point, except where noted. There is no exact reference with fermions at intermediate coupling.
+
+`published.csv` contains numbers from the released data (CC BY 4.0).

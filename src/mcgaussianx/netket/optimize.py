@@ -2,6 +2,7 @@
 
 from typing import Any
 
+import jax
 import netket as nk
 import numpy as np
 from netket._src.ngd.sr_srt_common import get_samples_and_pdf
@@ -71,6 +72,28 @@ def stop_outside_spectrum(H: Any, down: int, up: int, *, patience: int = 20):
         outside = 0 if lower <= energy <= upper else outside + 1
         if outside == patience or not np.isfinite(energy):
             raise FloatingPointError(f"Energy {energy} at step {step} is outside [{lower:.4g}, {upper:.4g}].")
+        return True
+
+    return callback
+
+
+def renew_chains(*, every: int, share: float, seed: int = 0):
+    """Return a NetKet driver callback that starts a `share` of the Markov chains again at random, `every` few steps.
+
+    Chains that persist through an optimization can stay in a region that the wavefunction has left. The
+    energy then looks low, although most of the weight is elsewhere and is never sampled. New chains find that
+    weight. All chains are renewed in turn. Between two renewals they should have time to equilibrate.
+    """
+    key = jax.random.key(seed)
+
+    def callback(step: int, log_data: dict, driver: Any) -> bool:
+        if step and step % every == 0:
+            state, sampler = driver.state, driver.state.sampler
+            chains = state.sampler_state
+            fresh = sampler.init_state(state.model, state.variables, seed=jax.random.fold_in(key, step)).σ
+            turn = (np.arange(len(fresh)) / len(fresh) - step // every * share) % 1 < share
+            # The driver computes the probabilities of all chains again before the next sweep.
+            state.sampler_state = chains.replace(σ=np.where(turn[:, None], fresh, chains.σ))
         return True
 
     return callback

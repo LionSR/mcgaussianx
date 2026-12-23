@@ -1,0 +1,146 @@
+"""Wavefunctions of links and fermions that obey Gauss's law exactly."""
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from functools import cached_property
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+from gaussianx.vqs.conditional import Amplitude, Conditional, Product, SlaterTarget
+from jax import Array
+
+from .lattice import GaugeLattice
+from .maps import Identity, LinkMap
+
+__all__ = ["BOUND", "GaugeMatter", "GaugeState", "chebyshev", "covariant_orbitals", "orthonormalizer"]
+
+BOUND = 4.0
+"""Bound on the norm of the hopping matrix of a square lattice with unitary links."""
+
+
+def chebyshev(hop: Callable, start: Array, length: int, pick: Callable) -> Array:
+    r"""`pick` of $T_n(h/b)D$ for $n<$ `length`, with the `BOUND` $b\ge\|h\|$.
+
+    `hop` applies $h$ to a matrix, and `start` is $D$.
+    """
+
+    def step(carry, _):
+        before, now = carry
+        return (now, 2 / BOUND * hop(now) - before), pick(now)
+
+    # T_{-1} = T_1
+    return jax.lax.scan(step, (hop(start) / BOUND, start), length=length)[1]
+
+
+def covariant_orbitals(coefficients: Array, hop: Callable, start: Array) -> Array:
+    r"""Columns of $\sum_nc_nT_n(h/b)D$, not normalized, with the arguments of `chebyshev`."""
+    return jnp.tensordot(coefficients, chebyshev(hop, start, len(coefficients), lambda v: v), 1)
+
+
+def orthonormalizer(frame: Array) -> Array:
+    """Matrix that makes the columns of `frame` orthonormal by multiplication from the right."""
+    L = jnp.linalg.cholesky(frame.conj().T @ frame)
+    return jax.scipy.linalg.solve_triangular(L, jnp.eye(len(L), dtype=L.dtype), lower=True).conj().T
+
+
+@jax.tree_util.register_dataclass
+@dataclass(frozen=True, eq=False)
+class GaugeState(Conditional):
+    """A `Conditional` whose orbitals are orthonormal, so that the fermions do not change the weight of the links."""
+
+    matter: "GaugeMatter" = field(metadata={"static": True})
+
+    def log_probability(self, x: Array) -> Array:
+        r"""$\ln|\Psi_G(\theta)|^2$, not normalized."""
+        return self.control.log_probability(x)
+
+
+@dataclass(frozen=True)
+class GaugeMatter:
+    r"""Variational states of the links and fermions on `lattice`.
+
+    `occupied` has one tuple of sites per species: the sites that are full, with every color, at strong
+    coupling. For U(1) they also fix the static charges; for SU(2) a full site is a singlet, and there are none. `degree` is that of the polynomial $g$. The function of the loops is
+
+    $$
+    \ln\Psi_G=-\tfrac12\sum_{pp'}\big(\alpha_{pp'}b_pb_{p'}+\alpha'_{pp'}b'_pb'_{p'}\big)
+    +\beta\cdot(b,b')_{p,\mathrm{lines}},
+    $$
+
+    with $b+ib'$ from `plaquette_traces` and `line_traces`. For SU(2) $b'=0$. On a periodic lattice $\alpha$ depends only on the displacement between the plaquettes, up to its sign.
+
+    Every species is a determinant at fixed angles. Two species that occupy opposite sublattices form a
+    Neel state at strong coupling and miss its spin fluctuations; there the energy is well above the exact one.
+    """
+
+    lattice: GaugeLattice
+    occupied: tuple[tuple[int, ...], ...]
+    degree: int = 4
+    backflow: LinkMap = Identity()
+    """Map of the links that the fermions see: the orbitals are built from $h(U')$. It keeps Gauss's law."""
+    dressing: LinkMap = Identity()
+    r"""Map of the links whose loops enter $\Psi_G$."""
+
+    @cached_property
+    def _pairs(self) -> np.ndarray:
+        """Number of the parameter that couples two plaquettes."""
+        n = len(self.lattice.plaquettes)
+        if not self.lattice.periodic:
+            low, high = np.sort(np.indices((n, n)), axis=0)
+            return low * n + high
+        x = np.stack(np.unravel_index(np.arange(n), self.lattice.shape))
+        size = np.array(self.lattice.shape)[:, None, None]
+        there, back = (x[:, :, None] - x[:, None]) % size, (x[:, None] - x[:, :, None]) % size
+        return np.minimum(*(np.ravel_multi_index(tuple(d), self.lattice.shape) for d in (there, back)))
+
+    def log_loops(self, params: dict, theta: Array) -> Array:
+        r"""$\ln\Psi_G(\theta)$, real for real parameters."""
+        theta = self.dressing(params["links"], self.lattice, theta)
+        plaquettes, lines = self.lattice.plaquette_traces(theta), self.lattice.line_traces(theta)
+        value = 0.0
+        for part, p in params["loops"].items():
+            b, line = getattr(plaquettes, part), getattr(lines, part)
+            value += p["plaquette"] * jnp.sum(b) + p["line"] @ line - b @ p["pair"][self._pairs] @ b / 2
+        return value
+
+    def starts(self, identity: Array) -> tuple[Array, ...]:
+        """The columns of `identity` that every species occupies at strong coupling."""
+        colors = self.lattice.group.colors
+        return tuple(identity[:, (colors * np.array(o)[:, None] + np.arange(colors)).ravel()] for o in self.occupied)
+
+    def frames(self, params: dict, theta: Array) -> tuple[Array, ...]:
+        """Occupied orbitals of every species, not normalized."""
+        size = self.lattice.n_sites * self.lattice.group.colors
+        hop = self.lattice.hop(self.backflow(params["links"], self.lattice, theta))
+        identity = jnp.eye(size, dtype=jnp.result_type(theta, 1j))
+        starts = self.starts(identity)
+        return tuple(covariant_orbitals(c, hop, s) for c, s in zip(params["g"], starts, strict=True))
+
+    def orbitals(self, params: dict, theta: Array) -> tuple[Array, ...]:
+        """One orthonormal frame per species."""
+        return tuple(f @ orthonormalizer(f) for f in self.frames(params, theta))
+
+    def state(self, *, hopping: float = 0.2, flux: float = 0.0, key: Array | None = None) -> Conditional:
+        r"""A state near strong coupling: $g(h)=1+$ `hopping` $h/4$, and $\beta=$ `flux` for $b_p$.
+
+        `key` draws the first parameters of the maps of the links, which start as the identity.
+        """
+        keys = jax.random.split(jax.random.key(0) if key is None else key)
+        species, n = len(self.occupied), len(self.lattice.plaquettes)
+        pair = jnp.zeros(n if self.lattice.periodic else n**2)
+        real = {
+            "pair": pair,
+            "plaquette": jnp.asarray(float(flux)),
+            "line": jnp.zeros(2 if self.lattice.periodic else 0),
+        }
+        loops = {"real": real}
+        if self.lattice.group.complex_traces:
+            loops["imag"] = jax.tree.map(jnp.zeros_like, real)
+        coefficients = jnp.zeros((species, self.degree + 1)).at[:, 0].set(1.0)
+        if self.degree:
+            coefficients = coefficients.at[:, 1].set(hopping)
+        target = Product((SlaterTarget(),) * species)
+        control = {"loops": loops, "links": self.dressing.init(keys[0], self.lattice)}
+        params = {"g": coefficients, "links": self.backflow.init(keys[1], self.lattice)}
+        return GaugeState(Amplitude(control, self.log_loops), target, params, self.orbitals, self)
