@@ -15,9 +15,10 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax import Array
 
-__all__ = ["Move", "exchange", "flip", "hamiltonian", "independent", "sphere", "translate"]
+__all__ = ["Move", "exchange", "flip", "hamiltonian", "independent", "shift", "sphere", "translate"]
 
 
 @dataclass(frozen=True, eq=False)
@@ -80,6 +81,29 @@ def translate(scale: float = 1.0, *, period: float | None = None, single: bool =
         return (moved if period is None else moved % period), 0.0
 
     return Move(propose, scale, 0.44 if single else 0.3, float("inf") if period is None else period)
+
+
+def shift(directions: Array, scale: float | None = None, *, period: float | None = None) -> Move:
+    """Add a random row of `directions`, which have the shape of the field, times a random number.
+
+    The number is Gaussian with the step size `scale`, or, without a `scale`, 1 or -1. The second form
+    makes jumps between regions that small moves do not connect, such as sectors of magnetic flux.
+    With a `scale` and a `period`, the largest entry of a row should be 1, because the step size stops at the period.
+    """
+    rows = np.asarray(directions)
+
+    def propose(key, x, size, log_density):
+        choice, noise = jax.random.split(key)
+        row = jnp.asarray(rows, x.dtype)[jax.random.randint(choice, (), 0, len(rows))]
+        factor = (
+            jax.random.rademacher(noise, (), x.dtype) if scale is None else size * jax.random.normal(noise, (), x.dtype)
+        )
+        moved = x + factor * row
+        return (moved if period is None else moved % period), 0.0
+
+    if scale is None:
+        return Move(propose)
+    return Move(propose, scale, 0.44, float("inf") if period is None else period)
 
 
 def sphere(scale: float = 0.5) -> Move:

@@ -1,0 +1,159 @@
+"""Links, plaquettes and closed lines of a rectangular lattice."""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from functools import cached_property, reduce
+
+import jax.numpy as jnp
+import numpy as np
+from jax import Array
+
+from .groups import SU2, U1
+
+__all__ = ["GaugeLattice"]
+
+
+@dataclass(frozen=True)
+class GaugeLattice:
+    """Rectangular lattice with an element of `group` on every link, `theta` of shape `(n_links, *group.link_shape)`.
+
+    Sites count along the last axis first, and the colors of one site are adjacent. The matrix of a link
+    belongs to a hop from the second to the first site of its row in `links`.
+    """
+
+    shape: tuple[int, int]
+    periodic: bool = True
+    group: U1 | SU2 = U1()
+
+    @cached_property
+    def _tables(self) -> tuple[np.ndarray, np.ndarray, list[list[int]]]:
+        number, links = {}, []
+        for axis in (0, 1):
+            for x in np.ndindex(self.shape):
+                if self.periodic or x[axis] + 1 < self.shape[axis]:
+                    number[(*x, axis)] = len(links)
+                    links.append((self.site(x), self.site(self._next(x, axis))))
+        plaquettes = [
+            [number[k] for k in ((*x, 0), (*self._next(x, 0), 1), (*self._next(x, 1), 0), (*x, 1))]
+            for x in np.ndindex(self.shape)
+            if self.periodic or (x[0] + 1 < self.shape[0] and x[1] + 1 < self.shape[1])
+        ]
+        lines = [
+            [number[(*((step, 0) if axis == 0 else (0, step)), axis)] for step in range(self.shape[axis])]
+            for axis in ((0, 1) if self.periodic else ())
+        ]
+        return np.array(links), np.array(plaquettes, dtype=int).reshape(-1, 4), lines
+
+    def _next(self, x: tuple, axis: int) -> tuple:
+        return tuple((c + (a == axis)) % n for a, (c, n) in enumerate(zip(x, self.shape, strict=True)))
+
+    def site(self, x: tuple) -> int:
+        """Number of the site at the coordinates `x`."""
+        return x[0] * self.shape[1] + x[1]
+
+    @property
+    def n_sites(self) -> int:
+        """Number of sites."""
+        return self.shape[0] * self.shape[1]
+
+    @property
+    def n_links(self) -> int:
+        """Number of links."""
+        return len(self.links)
+
+    @property
+    def links(self) -> np.ndarray:
+        """Pairs of sites (x, x + e), first those along axis 0."""
+        return self._tables[0]
+
+    @property
+    def plaquettes(self) -> np.ndarray:
+        """The four links of every plaquette, of which the last two are traversed backwards."""
+        return self._tables[1]
+
+    @cached_property
+    def signs(self) -> np.ndarray:
+        """Staggered sign of every site, 1 at the origin."""
+        return np.array([(-1) ** sum(x) for x in np.ndindex(self.shape)])
+
+    def random(self, key: Array, batch: tuple = ()) -> Array:
+        """Independent uniform links."""
+        return self.group.random(key, (*batch, self.n_links))
+
+    def loops(self, theta: Array) -> Array:
+        """The product of the four links around every plaquette, from its corner `x` and back."""
+        G = self.group
+        a, b, c, d = jnp.moveaxis(theta[self.plaquettes], 1, 0)
+        return G.multiply(G.multiply(a, b), G.inverse(G.multiply(d, c)))
+
+    def plaquette_traces(self, theta: Array) -> Array:
+        r"""$\mathrm{tr}\,U_p$ divided by the number of colors, which is $e^{i\theta_p}$ for U(1)."""
+        return self.group.trace(self.loops(theta))
+
+    def line_traces(self, theta: Array) -> Array:
+        """The same for the two closed lines through the origin; empty for open boundaries."""
+        lines = [self.group.trace(reduce(self.group.multiply, [theta[k] for k in line])) for line in self._tables[2]]
+        return jnp.stack(lines) if lines else jnp.zeros(0, theta.dtype)
+
+    def _require_angles(self) -> None:
+        if not self.periodic or self.group != U1():
+            raise ValueError("Cuts and flux quanta are angles on the links of a periodic U(1) lattice.")
+
+    @cached_property
+    def cuts(self) -> np.ndarray:
+        """Two sets of links, as rows of zeros and ones, that close around the torus.
+
+        A common angle on all links of a cut changes one of the `line_traces` and no plaquette.
+        """
+        self._require_angles()
+        x = np.stack(np.unravel_index(self.links[:, 0], self.shape))
+        axis = np.repeat((0, 1), self.n_sites)
+        return np.stack([(axis == a) & (x[a] == 0) for a in (0, 1)]).astype(float)
+
+    @cached_property
+    def flux_quanta(self) -> np.ndarray:
+        r"""One row of link angles per plaquette, which add a quantum of flux to the torus.
+
+        The row of the plaquette $p$ raises every flux by $2\pi/N$ and lowers that of $p$ by $2\pi$. The
+        fluxes then change by little, but no sequence of small moves leads there (arXiv:2304.05916, App. D).
+        """
+        self._require_angles()
+        n = len(self.plaquettes)
+        curl = np.zeros((n, self.n_links))
+        np.add.at(curl, (np.arange(n)[:, None], self.plaquettes), [1.0, 1.0, -1.0, -1.0])
+        return 2 * np.pi * np.linalg.lstsq(curl, 1 / n - np.eye(n), rcond=None)[0].T
+
+    def hopping(self, theta: Array) -> Array:
+        r"""Hermitian matrix with the blocks $h_{x,x+e}=U_{x,x+e}$."""
+        size = self.n_sites * self.group.colors
+        return self.hop(theta)(jnp.eye(size, dtype=jnp.result_type(theta, 1j)))
+
+    @cached_property
+    def _neighbours(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """For every site, up to four links: the site at the other end, the link, and whether it is
+        traversed forwards (1) or backwards (-1).
+        """
+        table = [[] for _ in range(self.n_sites)]
+        for link, (i, j) in enumerate(self.links):
+            table[i].append((j, link, 1))
+            table[j].append((i, link, -1))
+        width = max(map(len, table))
+        # The sign 0 marks a missing link at an open boundary.
+        rows = np.array([row + [(0, 0, 0)] * (width - len(row)) for row in table])
+        return rows[..., 0], rows[..., 1], rows[..., 2]
+
+    def hop(self, theta: Array) -> Callable[[Array], Array]:
+        """The map `v -> hopping(theta) @ v` for a matrix `v`, without the zeros of `hopping`."""
+        site, link, sign = self._neighbours
+        U, sign, c = self.group.matrix(theta)[link], sign[..., None, None], self.group.colors
+        U = jnp.where(sign == 0, 0, jnp.where(sign > 0, U, U.conj().mT))
+
+        def apply(v):
+            return jnp.einsum("xkab,xkbn->xan", U, v.reshape(self.n_sites, c, -1)[site]).reshape(v.shape)
+
+        return apply
+
+    def divergence(self, field: Array) -> Array:
+        """Sum over the links that leave a site minus the links that enter it."""
+        i, j = self.links.T
+        return jnp.zeros(self.n_sites, field.dtype).at[i].add(field).at[j].add(-field)

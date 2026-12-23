@@ -84,18 +84,24 @@ H = KogutSusskind(lattice, g2=jnp.asarray(1.0), magnetic=jnp.asarray(1.0), t=jnp
                   mass=jnp.asarray(0.0), mu=jnp.zeros(1))
 state = GaugeMatter(lattice, occupied=(odd,), degree=4).state()
 
-sampler = mc.Metropolis([mc.Block(mc.translate(period=2 * np.pi, single=True), repeat=4 * lattice.n_links)])
+sampler = mc.Metropolis([
+    mc.Block(mc.translate(period=2 * np.pi, single=True), repeat=4 * lattice.n_links),
+    mc.Block(mc.shift(lattice.cuts, 1.0, period=2 * np.pi), repeat=4),    # closed lines around the torus
+    mc.Block(mc.shift(lattice.flux_quanta, period=2 * np.pi), repeat=8),  # sectors of the total flux
+])
 theta = lattice.random(jax.random.key(1), (64,))
 chains = sampler.warmup(state, sampler.init(jax.random.key(0), state, theta), 100)
 state, chains, history = mc.minimize(state, (H,), sampler, chains, optax.sgd(0.05), steps=100, draws=2,
                                      natural=True, shift=1e-2)
 ```
 
-For SU(2) with two colors, use `GaugeLattice((4, 4), group=SU2())` and `mc.sphere(1.0)` in place of `mc.translate`. The links are then unit quaternions.
+For SU(2) with two colors, use `GaugeLattice((4, 4), group=SU2())` and one block of `mc.sphere(1.0)` as the sampler. The links are then unit quaternions.
 
 The weight of the links does not contain the fermions, so sweeps are cheap: move one link at a time and repeat often. Moves of all links at once lag behind the optimization, and the energy then diverges. `chunk` in `mc.minimize` bounds the memory on larger lattices.
 
 The orbitals are a polynomial of the covariant hopping matrix applied to the strong-coupling state. Gauss's law therefore holds exactly, and no matrix is diagonalized. The states are close to those of [arXiv:2304.05916](https://arxiv.org/abs/2304.05916), with rotation angles that depend on the energy of a level instead of one parameter per pair of levels. `H.densities` returns the energy by terms.
+
+`GaugeMatter(..., backflow=Smearing(), dressing=Smearing())` replaces the links by a gauge-equivariant network of the links, in the hopping matrix of the fermions and in the loops of $\Psi_G$. Such networks come from the sampling of lattice actions. Gauss's law stays exact. Any class with the two methods of `mcgaussianx.gauge.LinkMap` works, if it is smooth in the links.
 
 ## Local updates without diagonalization
 
@@ -126,7 +132,7 @@ The orbitals are a polynomial of the covariant hopping matrix applied to the str
 - Chains can be split over several GPUs by sharding the leading axis of `x0`. Use a mesh with `AxisType.Auto`. This was tried on two simulated CPU devices, not on real GPUs.
 - `NeuralGaussianPEPS` is experimental: optimizations from different seeds do not agree yet.
 - Two species of fermions that start from a Néel state miss its spin fluctuations. At strong coupling their energy is far above the exact one.
-- The SU(2) code is checked on one link, one plaquette without fermions, and for gauge invariance. No SU(2) ground state with fermions has been compared with a reference.
+- The SU(2) code is checked on one link, one plaquette without fermions, for gauge invariance, and on the 4×4 lattice against second-order perturbation theory at strong coupling. At intermediate coupling there is no exact reference with fermions.
 
 ## Development
 

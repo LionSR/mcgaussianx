@@ -1,7 +1,7 @@
 """Monte Carlo for fermions, bosons, spins, gauge fields and mixtures of them.
 
 - `Metropolis`, `Block`, `Independent`: chains and direct samples of configurations with named fields.
-- `flip`, `exchange`, `translate`, `sphere`, `hamiltonian`, `independent`: moves of one field.
+- `flip`, `exchange`, `translate`, `shift`, `sphere`, `hamiltonian`, `independent`: moves of one field.
 - `ClassicalField`, `LocalSweep`: fermions coupled to a classical field, traced exactly.
 - `minimize`, `natural_gradient`, `imaginary_time_step`: optimization of variational states.
 - `estimate`, `jackknife`: means with errors that account for autocorrelation.
@@ -14,7 +14,7 @@ States, operators and Wick's theorem come from `gaussianx`.
 
 from .fields import ClassicalField
 from .lowrank import LocalSweep
-from .moves import Move, exchange, flip, hamiltonian, independent, sphere, translate
+from .moves import Move, exchange, flip, hamiltonian, independent, shift, sphere, translate
 from .optimize import imaginary_time_step, minimize, natural_gradient
 from .sampling import Block, Chains, Independent, Metropolis
 from .statistics import Estimate, estimate, jackknife
@@ -37,6 +37,7 @@ __all__ = [
     "jackknife",
     "minimize",
     "natural_gradient",
+    "shift",
     "sphere",
     "translate",
 ]

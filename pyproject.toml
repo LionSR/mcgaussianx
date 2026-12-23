@@ -34,6 +34,9 @@ target-version = "py313"
 select = ["E", "F", "I", "UP", "B", "D", "SIM", "RUF"]
 ignore = ["D102", "D417", "E501", "D105", "D107", "D203", "D205", "D213", "D400", "D401", "D413", "E731", "E741", "RUF001", "RUF002", "RUF003", "RUF012", "B905"]
 
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["mcgaussianx.gauge.groups.U1", "mcgaussianx.gauge.maps.Identity"]
+
 [tool.ruff.lint.per-file-ignores]
 "{tests,examples,benchmarks}/**" = ["D"]
 

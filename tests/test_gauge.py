@@ -1,5 +1,6 @@
 """U(1) and SU(2) gauge theory with fermions against exact energies, and gauge invariance on a torus."""
 
+import dataclasses
 import itertools
 
 import jax
@@ -12,7 +13,7 @@ from gaussianx.operator.local import Kinetic
 from scipy.sparse.linalg import eigsh
 
 import mcgaussianx as mc
-from mcgaussianx.gauge import SU2, GaugeLattice, GaugeMatter, KogutSusskind
+from mcgaussianx.gauge import SU2, U1, GaugeLattice, GaugeMatter, KogutSusskind, Smearing
 
 
 @pytest.fixture(autouse=True)
@@ -149,3 +150,73 @@ def test_su2_gauge_invariance_on_a_torus():
     for name, value in H.densities(state, links).items():
         np.testing.assert_allclose(H.densities(state, moved)[name], value, atol=1e-10)
     np.testing.assert_allclose(state.log_probability(moved), state.log_probability(links), atol=1e-10)
+
+
+@pytest.mark.parametrize("group", [U1(), SU2()], ids=["U1", "SU2"])
+def test_smeared_links_keep_the_gauge_symmetry(group):
+    lattice = GaugeLattice((4, 2), group=group)
+    matter = GaugeMatter(lattice, ((1, 2, 5, 6),), degree=3, backflow=Smearing(2, 3), dressing=Smearing(1, 2))
+    state = matter.state(hopping=0.6, flux=0.3, key=jax.random.key(1))
+    leaves, tree = jax.tree.flatten(state)
+    keys = jax.random.split(jax.random.key(2), len(leaves))
+    leaves = [v + 0.2 * jax.random.normal(k, v.shape) for v, k in zip(leaves, keys, strict=True)]
+    state = jax.tree.unflatten(tree, leaves)
+    H = KogutSusskind(lattice, *(jnp.asarray(v) for v in (0.7, 1.1, 1.0, 0.2)), jnp.zeros(1))
+    links = lattice.random(jax.random.key(3))
+    V = group.random(jax.random.key(4), (lattice.n_sites,))
+    i, j = lattice.links.T
+    rotate = lambda u: group.multiply(group.multiply(V[i], u), group.inverse(V[j]))
+    smear = lambda u: matter.backflow(state.params["links"], lattice, u)
+    assert abs(smear(links) - links).max() > 1e-2
+    np.testing.assert_allclose(group.matrix(smear(rotate(links))), group.matrix(rotate(smear(links))), atol=1e-10)
+    energy = H.densities(state, links)
+    for name, value in H.densities(state, rotate(links)).items():
+        np.testing.assert_allclose(jnp.sum(value), jnp.sum(energy[name]), rtol=1e-9)
+    if group == U1():
+        kinetic = Kinetic(0.7 / 2 * jnp.ones(lattice.n_links)).local(state, links)
+        np.testing.assert_allclose(energy["electric"], kinetic, rtol=1e-9)
+
+
+def test_moves_between_flux_sectors():
+    lattice = GaugeLattice((4, 6))
+    links = lattice.random(jax.random.key(0))
+    flux = lambda u: jnp.angle(lattice.plaquette_traces(u))
+    moved = flux(links + lattice.flux_quanta[5]) - flux(links)
+    np.testing.assert_allclose(jnp.exp(1j * moved), np.exp(2j * np.pi / 24), atol=1e-10)
+    for k, cut in enumerate(lattice.cuts):
+        np.testing.assert_allclose(
+            lattice.plaquette_traces(links + 0.7 * cut), lattice.plaquette_traces(links), atol=1e-12
+        )
+        ratio = lattice.line_traces(links + 0.7 * cut) / lattice.line_traces(links)
+        np.testing.assert_allclose(ratio, np.where(np.arange(2) == k, np.exp(0.7j), 1), atol=1e-12)
+
+    # Neither a jump nor a common angle changes a weight that depends on the total flux and the lines only through their period.
+    state = GaugeMatter(lattice, ((1,),), degree=0).state(flux=2.0)
+    moves = mc.translate(period=2 * np.pi, single=True), mc.shift(lattice.flux_quanta, period=2 * np.pi)
+    sector = lambda s, u: jnp.round(jnp.sum(flux(u)) / (2 * np.pi))
+    counts = []
+    for start in (jnp.zeros((64, lattice.n_links)), lattice.random(jax.random.key(5), (64,))):
+        sampler = mc.Metropolis([mc.Block(moves[0], repeat=lattice.n_links), mc.Block(moves[1], repeat=8)])
+        chains = sampler.warmup(state, sampler.init(jax.random.key(0), state, start), 100)
+        chains, value = sampler.run(state, chains, 200, observe=sector)
+        counts.append(mc.estimate(value**2))
+    cold, hot = counts
+    assert cold.mean > 0.02
+    assert abs(cold.mean - hot.mean) < 4 * np.hypot(cold.error, hot.error)
+
+
+@pytest.mark.parametrize("group", [U1(), SU2()], ids=["U1", "SU2"])
+def test_electric_energy_with_and_without_low_rank(group):
+    """The formula for one moving block agrees with derivatives of all orbitals, for two different states."""
+    from mcgaussianx.gauge import electric
+
+    lattice = GaugeLattice((2, 4), group=group)
+    odd, even = (tuple(int(x) for x in np.flatnonzero(lattice.signs == s)) for s in (-1, 1))
+    matter = GaugeMatter(lattice, (odd, even), degree=5)
+    keys = jax.random.split(jax.random.key(3))
+    draw = lambda key: matter.state(hopping=0.0).params | {"g": jax.random.normal(key, (2, 6), complex)}
+    bra, ket = (dataclasses.replace(matter.state(), params=draw(key)) for key in keys)
+    theta = lattice.random(jax.random.key(4), (1,))[0]
+    for a, b in ((bra, ket), (ket, ket)):
+        low_rank, dense = (jax.jit(f)(a, b, theta) for f in (electric._local, electric._dense))
+        jax.tree.map(lambda x, y: np.testing.assert_allclose(x, y, atol=1e-10), low_rank, dense)

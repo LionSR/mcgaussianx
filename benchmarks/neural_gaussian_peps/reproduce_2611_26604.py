@@ -52,6 +52,9 @@ class Point(ex.Config):
     """Bound on the local energies in the gradient, in standard deviations."""
     delay: int = 8
     """Delay slots of the contraction. The paper uses 16 to 20 on 16 x 4; more slots cost time on every step."""
+    renew_every: int = 10
+    """Steps between two renewals of some chains at random configurations; 0 keeps all chains."""
+    renew_share: float = 0.1
     seed: int = 0
     validation: int = 2**16
 
@@ -126,7 +129,10 @@ def compute(p: Point, run: ex.Run):
     )
     log = nk.logging.RuntimeLog()
     setup, clock = perf_counter() - clock, perf_counter()
-    driver.run(p.steps, out=log, show_progress=False, callback=netket.stop_outside_spectrum(H, p.down, p.up))
+    callbacks = [netket.stop_outside_spectrum(H, p.down, p.up)]
+    if p.renew_every:
+        callbacks.append(netket.renew_chains(every=p.renew_every, share=p.renew_share, seed=p.seed + 2))
+    driver.run(p.steps, out=log, show_progress=False, callback=callbacks)
     training, clock = perf_counter() - clock, perf_counter()
 
     fresh = netket.independent_state(
