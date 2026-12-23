@@ -1,0 +1,23 @@
+device,dtype,L,chains,method,ms_per_sweep,ms_per_chain_sweep
+NVIDIA A100-SXM4-40GB,float32,8,64,"low rank, delay 8",6.3,0.0984
+NVIDIA A100-SXM4-40GB,float32,8,64,"low rank, delay 16",7.51,0.117
+NVIDIA A100-SXM4-40GB,float32,8,64,"low rank, delay 32",11.5,0.18
+NVIDIA A100-SXM4-40GB,float32,8,64,diagonalization,42,0.656
+NVIDIA A100-SXM4-40GB,float32,8,512,"low rank, delay 8",37.9,0.0741
+NVIDIA A100-SXM4-40GB,float32,8,512,"low rank, delay 16",43.9,0.0857
+NVIDIA A100-SXM4-40GB,float32,8,512,"low rank, delay 32",79.2,0.155
+NVIDIA A100-SXM4-40GB,float32,8,512,diagonalization,140,0.274
+NVIDIA A100-SXM4-40GB,float32,12,64,"low rank, delay 8",35,0.547
+NVIDIA A100-SXM4-40GB,float32,12,64,"low rank, delay 16",32.9,0.515
+NVIDIA A100-SXM4-40GB,float32,12,64,"low rank, delay 32",42.6,0.666
+NVIDIA A100-SXM4-40GB,float32,12,64,diagonalization,480,7.51
+NVIDIA A100-SXM4-40GB,float32,12,512,"low rank, delay 8",254,0.497
+NVIDIA A100-SXM4-40GB,float32,12,512,"low rank, delay 16",229,0.448
+NVIDIA A100-SXM4-40GB,float32,12,512,"low rank, delay 32",312,0.608
+NVIDIA A100-SXM4-40GB,float32,12,512,diagonalization,2.47e+03,4.81
+NVIDIA A100-SXM4-40GB,float32,16,64,"low rank, delay 8",127,1.98
+NVIDIA A100-SXM4-40GB,float32,16,64,"low rank, delay 16",109,1.7
+NVIDIA A100-SXM4-40GB,float32,16,64,"low rank, delay 32",113,1.77
+NVIDIA A100-SXM4-40GB,float32,16,512,"low rank, delay 8",943,1.84
+NVIDIA A100-SXM4-40GB,float32,16,512,"low rank, delay 16",791,1.55
+NVIDIA A100-SXM4-40GB,float32,16,512,"low rank, delay 32",846,1.65

@@ -96,7 +96,13 @@ The orbitals are a polynomial of the covariant hopping matrix applied to the str
 
 ## Local updates without diagonalization
 
-`LocalSweep` obtains the change of the fermion determinant from a contour integral of the Green's function and updates that function by low-rank matrices. A sweep over $N$ sites costs $O(N^3)$ instead of $O(N^4)$. [`benchmarks/local_sweep/timing.py`](benchmarks/local_sweep/timing.py) compares it with one diagonalization per proposal.
+`LocalSweep` obtains the change of the fermion determinant from a contour integral of the Green's function and updates that function by low-rank matrices. A sweep over $N$ sites costs $O(N^3)$ instead of $O(N^4)$. [`benchmarks/local_sweep/timing.py`](benchmarks/local_sweep/timing.py) compares it with one diagonalization per proposal. Milliseconds per sweep and chain on one A100 in single precision, with 64 / 512 chains and `delay=16`:
+
+| Lattice | `LocalSweep` | one diagonalization per proposal |
+|---|---|---|
+| 8×8 | 0.12 / 0.09 | 0.66 / 0.27 |
+| 12×12 | 0.52 / 0.45 | 7.51 / 4.81 |
+| 16×16 | 1.70 / 1.55 | not run / not run |
 
 `Chains.drift` is the rounding error accumulated by these updates. A `RuntimeWarning` appears if it is so large that the weights must have been wrong, for instance because a level left the contour.
 
