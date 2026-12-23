@@ -52,7 +52,36 @@ Energies per site for $g^2=20$ on 4×4, without the constant $\lambda$:
 
 The column "second order" is $-m-t^2/(3g^2/8+2m)$ from the Hamiltonian above. We checked the shift of one link by a separate exact diagonalization, which is not part of this folder. It is half of the published formula when $m\ll g^2$: the state $U_{ab}|0\rangle$ has norm $1/\sqrt2$, and Appendix C of the paper treats it as normalized.
 
-The energies of the algorithm in Table I are 5 to 7 standard errors below ours. They agree within 1.2 standard errors with $-m-t^2/(3g^2/32+2m)$, in which the electric energy of a link is four times smaller. This may be a hint to the origin of both disagreements, but we have not found the reason.
+The energies of the algorithm in Table I are 5 to 7 standard errors below ours. They agree within 1.2 standard errors with $-m-t^2/(3g^2/32+2m)$, in which the electric energy of a link is four times smaller. This may be a hint to the origin of both disagreements. The next section tests such a factor against the released data of Figs. 6 and 9. The points of Table I were not computed again with it.
+
+## Test: a quarter of the electric energy of the fermions
+
+The electric energy has a part from the derivatives of $\Psi_G$ and one from the derivatives of the fermion state. With `--fermion-electric 0.25` the second part is multiplied by 1/4 and all parameters are optimized again. This energy does not belong to the Hamiltonian above. Values on 8×8, energies per site with the constant $2\lambda$:
+
+| $g^2$ | energy, ours | energy, with 1/4 | energy, released | mass and hopping, ours | with 1/4 | released |
+|---|---|---|---|---|---|---|
+| 0.365 | 1.697 | 1.681 | 1.638 | −1.084 | −1.085 | −1.061 |
+| 0.632 | 1.541 | 1.513 | 1.481 | −1.078 | −1.080 | −1.060 |
+| 1.155 | 1.235 | 1.178 | 1.178 | −1.064 | −1.070 | −1.054 |
+| 2.828 | 0.415 | 0.298 | 0.304 | −1.010 | −1.049 | −1.038 |
+| 6.325 | −0.143 | −0.316 | not released | −0.915 | −1.030 | −1.026 |
+| 20 | −0.416 | −0.578 | not released | −0.713 | −0.946 | −0.961 |
+
+- On 8×8 the factor removes most of the difference of the total energies at 1.155 and 2.828, which then agree within 0.001 and 0.006, and of the fermion terms at 6.3 and 20, within 0.4% and 2%. Not every term improves: at 1.155 the fermion terms move from 1.0% to 1.5% below the released value.
+- At 0.365 and 0.632 the released energies stay 2% to 3% lower. The sum of the magnetic energy and the electric energy of $\Psi_G$ is lower there by 0.07 and 0.05. A better $\Psi_G$ could explain this, but we did not test it.
+- On 4×4 the factor does not help. The released energies there, 1.269 at 1.155 and 0.387 at 2.828, lie above ours with 1/4, 1.180 and 0.298. We did not run 6×6 with the factor.
+- The energies with the factor at 6.3 and 20 are not converged. Their local energy has a large variance, and 4×4 and 8×8 differ by 0.005 and 0.03 per site, against less than 0.0001 without the factor.
+
+The electric energy of the fermions in the released data is the total energy of Fig. 6 minus the other terms of Fig. 9. Divided by ours without the factor, it is
+
+| $g^2$ | 4×4 | 6×6 | 8×8 |
+|---|---|---|---|
+| 0.365 | 1.02 | 0.46 | 0.44 |
+| 0.632 | 1.11 | 0.35 | 0.30 |
+| 1.155 | 0.56 | 0.36 | 0.32 |
+| 2.828 | 0.49 | 0.41 | 0.34 |
+
+Our values change by less than 3% between the lattices at 2.828. **So the released data contain less electric energy of the fermions on the larger lattices, but no constant factor describes them, and we do not know the cause.** The formulas in the paper contain no such factor, its perturbation theory uses the usual electric energy of a link, and the released files hold data and plotting scripts but no code of the simulation.
 
 ## Equivariant maps
 
@@ -73,6 +102,7 @@ At $g^2=0.632$ three seeds agree within their errors. At $g^2=0.365$ there is no
 ```sh
 python su2_matter.py run --g2 2.828427 --L 8       # about 140 s on one A100
 python su2_matter.py run --g2 2.828427 --L 4 --maps
+python su2_matter.py run --g2 2.828427 --L 8 --fermion-electric 0.25    # the test, no Hamiltonian
 python su2_matter.py collect data
 ```
 

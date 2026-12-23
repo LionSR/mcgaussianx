@@ -10,15 +10,19 @@ Energies are per site.
 """
 
 import argparse
+import copy
 import json
 import time
+from dataclasses import dataclass
 from pathlib import Path
+from typing import ClassVar
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import optax
 from gaussianx import experiment as ex
+from gaussianx.vqs.conditional import Amplitude
 
 import mcgaussianx as mc
 from mcgaussianx.gauge import SU2, GaugeLattice, GaugeMatter, KogutSusskind, Smearing
@@ -26,10 +30,35 @@ from mcgaussianx.gauge import SU2, GaugeLattice, GaugeMatter, KogutSusskind, Sme
 HERE = Path(__file__).parent
 
 
+def constant(params, links):
+    """Logarithm of a wavefunction of the links that is one everywhere."""
+    return jnp.zeros(())
+
+
+@jax.tree_util.register_dataclass
+@dataclass(frozen=True, eq=False)
+class ScaledElectric(KogutSusskind):
+    """A test, not a Hamiltonian: the electric energy from derivatives of the fermion state is multiplied by `weight`."""
+
+    weight: jax.Array
+    hermitian: ClassVar[bool] = False
+    """This energy is no expectation value of an operator, so both sides must be differentiated."""
+
+    def densities(self, state, theta):
+        terms = super().densities(state, theta)
+        # The electric energy is that of Psi_G plus that of the fermions. The cross term is imaginary, and only the
+        # real part of the energy is used.
+        fermions = super().densities(copy.replace(state, control=Amplitude((), constant)), theta)["electric"]
+        return terms | {"electric": terms["electric"] - (1 - self.weight) * fermions}
+
+
 def run(args) -> None:
     lattice, magnetic = GaugeLattice((args.L, args.L), group=SU2()), 4 / args.g2
     odd = tuple(int(x) for x in np.flatnonzero(lattice.signs < 0))
     H = KogutSusskind(lattice, *(jnp.asarray(v) for v in (args.g2, -magnetic, args.t / 2, args.mass)), jnp.zeros(1))
+    if args.fermion_electric != 1:
+        fields = (lattice, H.g2, H.magnetic, H.t, H.mass, H.mu)
+        H = ScaledElectric(*fields, jnp.asarray(args.fermion_electric))
     maps = {"backflow": Smearing(1, 4), "dressing": Smearing(1, 4)} if args.maps else {}
     state = GaugeMatter(lattice, (odd,), args.degree, **maps).state(
         hopping=args.t, flux=-0.8 * min(1.0, magnetic / args.g2)
@@ -94,6 +123,7 @@ def run(args) -> None:
         "t": args.t,
         "mass": args.mass,
         "maps": args.maps,
+        "fermion_electric": args.fermion_electric,
         "steps": 4 * (args.steps // 4),
         "chains": args.chains,
         "seed": args.seed,
@@ -106,9 +136,9 @@ def run(args) -> None:
     row["drift_of_energy"] = float(history[-1][:half].mean() - history[-1][half:].mean()) / lattice.n_sites
     row["seconds"] = round(time.perf_counter() - clock, 1)
     args.out.mkdir(parents=True, exist_ok=True)
-    (
-        args.out / f"L{args.L}_g{args.g2:.4g}_t{args.t:g}_m{args.mass:g}{'_maps' * args.maps}_s{args.seed}.json"
-    ).write_text(json.dumps(row, indent=1) + "\n")
+    kind = "_maps" * args.maps + f"_w{args.fermion_electric:g}" * (args.fermion_electric != 1)
+    name = f"L{args.L}_g{args.g2:.4g}_t{args.t:g}_m{args.mass:g}{kind}_s{args.seed}.json"
+    (args.out / name).write_text(json.dumps(row, indent=1) + "\n")
     print(json.dumps(row), flush=True)
 
 
@@ -123,6 +153,7 @@ def collect(args) -> None:
         "t",
         "mass",
         "maps",
+        "fermion_electric",
         "steps",
         "chains",
         "seed",
@@ -131,9 +162,11 @@ def collect(args) -> None:
         "drift_of_energy",
         "electric",
     ]
-    rows = [json.loads(p.read_text()) for p in args.data.glob("*.json")]
+    rows = [{"fermion_electric": 1.0} | json.loads(p.read_text()) for p in args.data.glob("*.json")]
     table = []
-    for r in sorted(rows, key=lambda r: (r["L"], r["maps"], -r["g2"], -r["t"], r["mass"], r["seed"])):
+    for r in sorted(
+        rows, key=lambda r: (r["L"], r["maps"], -r["fermion_electric"], -r["g2"], -r["t"], r["mass"], r["seed"])
+    ):
         reference = published.get(key(r), {})
         values = [r[k] for k in names]
         for k in compared:
@@ -153,6 +186,9 @@ if __name__ == "__main__":
     r.add_argument("--L", type=int, default=4)
     r.add_argument("--degree", type=int, default=6, help="degree of the polynomial of the hopping matrix")
     r.add_argument("--maps", action="store_true", help="add gauge-equivariant maps of the links")
+    r.add_argument(
+        "--fermion-electric", type=float, default=1.0, help="test: factor on the electric energy of the fermion state"
+    )
     r.add_argument("--chains", type=int, default=512)
     r.add_argument("--warmup", type=int, default=200)
     r.add_argument("--steps", type=int, default=200)
