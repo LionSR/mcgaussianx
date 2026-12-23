@@ -141,7 +141,7 @@ class LocalSweep:
     only within rows and columns `sites[e]`, for instance one site for an ion, the two ends of a link, or
     both spin orbitals of a local moment. `move` is any move without gradient, applied to one entry. The
     state must have a `contour`. After every `delay` entries $G$ is updated by one matrix product; it is
-    computed from the levels of $h$ at the start of every sweep.
+    computed by matrix inversion at the start of every sweep.
     """
 
     move: Move
@@ -224,8 +224,10 @@ class LocalSweep:
 
         def sweep(carry, key):
             x, log_p = carry
-            levels, modes = jnp.linalg.eigh(state.hopping(state.params, x))
-            G = (modes / (nodes[:, None, None] - levels)) @ modes.conj().T
+            h = state.hopping(state.params, x)
+            # The eigenvectors of `eigh` on a GPU are orthogonal only to 1e-3 in single precision,
+            # so G is not computed from them. The inverse is a thousand times more accurate.
+            G = jnp.linalg.inv(nodes[:, None, None] * jnp.eye(len(h)) - h)
             (x, log_p, _), counts = jax.lax.scan(group, (x, log_p, G), (order, jax.random.split(key, groups)))
             return (x, log_p), counts
 

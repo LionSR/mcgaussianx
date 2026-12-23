@@ -61,6 +61,9 @@ def run(args) -> None:
     for _ in range(args.sweeps // args.block):
         chains, m = advance(states, chains)
         blocks.append(np.stack([np.mean(np.asarray(m, float) ** p, axis=-1) for p in (2, 4)], -1))
+        drift = float(jnp.max(chains.drift))
+        if not drift < 0.1:
+            raise RuntimeError(f"The accumulated weights are off by {drift}; the samples are wrong.")
     seconds = time.perf_counter() - clock
     moments = np.stack(blocks, 2)  # temperature, chain, block, moment
     args.out.mkdir(parents=True, exist_ok=True)
