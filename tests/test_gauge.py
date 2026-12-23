@@ -8,6 +8,7 @@ import numpy as np
 import optax
 import pytest
 import scipy.sparse as sp
+from gaussianx.operator.local import Kinetic
 from scipy.sparse.linalg import eigsh
 
 import mcgaussianx as mc
@@ -71,7 +72,9 @@ def test_one_plaquette_reaches_the_exact_energy(occupied):
     sampler = mc.Metropolis([mc.Block(mc.translate(period=2 * np.pi), repeat=4)])
     x = 2 * np.pi * jax.random.uniform(jax.random.key(1), (256, lattice.n_links))
     chains = sampler.warmup(state, sampler.init(jax.random.key(0), state, x), 100)
-    state, chains, _ = mc.minimize(state, (H,), sampler, chains, optax.adam(0.03), steps=300, draws=2, chunk=128)
+    state, chains, _ = mc.minimize(
+        state, (H,), sampler, chains, optax.sgd(0.1), steps=100, draws=2, natural=True, shift=1e-2, chunk=128
+    )
     chains, values = sampler.run(state, chains, 200, observe=H.local)
     energy = mc.estimate(values.real)
     assert energy.mean > exact - 4 * energy.error
@@ -91,6 +94,8 @@ def test_gauge_invariance_and_gauss_law_on_a_torus():
     np.testing.assert_allclose(H.local(state, moved), H.local(state, theta), rtol=1e-10)
     np.testing.assert_allclose(state.log_probability(moved), state.log_probability(theta), atol=1e-10)
     np.testing.assert_allclose(state.log_probability(theta), state.log_kernel(theta, theta).real, atol=1e-10)
+    kinetic = Kinetic(0.7 / 2 * jnp.ones(lattice.n_links)).local(state, theta)
+    np.testing.assert_allclose(H.densities(state, theta)["electric"], kinetic, rtol=1e-10)
 
     # The electric field, -i d/d theta of the fermions, has the divergence of the charge that left D.
     a = state.map(state.params, theta)

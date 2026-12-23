@@ -13,14 +13,13 @@ and Cirac (arXiv:2304.05916, Eq. 16), which has an independent angle for every p
 $\pm\lambda_i(\theta)$. Here the angle is a function of $\lambda_i(\theta)$, and $h(\theta)$ is not diagonalized.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import Any
 
 import jax
 import jax.numpy as jnp
 import numpy as np
-from gaussianx.operator import local
 from gaussianx.vqs.conditional import Amplitude, Conditional, Product, SlaterTarget
 from jax import Array
 
@@ -56,7 +55,7 @@ class GaugeLattice:
             for step in range(self.shape[axis]):
                 x = (step, 0) if axis == 0 else (0, step)
                 winding[axis, number[(*x, axis)]] = 1
-        return np.array(links), np.array(plaquettes).reshape(-1, 4), winding
+        return np.array(links), np.array(plaquettes, dtype=int).reshape(-1, 4), winding
 
     def _next(self, x: tuple, axis: int) -> tuple:
         return tuple((c + (a == axis)) % n for a, (c, n) in enumerate(zip(x, self.shape, strict=True)))
@@ -100,10 +99,25 @@ class GaugeLattice:
 
     def hopping(self, theta: Array) -> Array:
         r"""Hermitian matrix with $h_{x,x+e}=e^{i\theta_{x,x+e}}$."""
-        i, j = self.links.T
-        phase = jnp.exp(1j * theta)
-        h = jnp.zeros((self.n_sites, self.n_sites), phase.dtype).at[i, j].add(phase)
-        return h + h.conj().T
+        return self.hop(theta)(jnp.eye(self.n_sites, dtype=jnp.result_type(theta, 1j)))
+
+    @cached_property
+    def _neighbours(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """For every site, up to four links: the site at the other end, the link, and the sign of its angle."""
+        table = [[] for _ in range(self.n_sites)]
+        for link, (i, j) in enumerate(self.links):
+            table[i].append((j, link, 1))
+            table[j].append((i, link, -1))
+        width = max(map(len, table))
+        # The sign 0 marks a missing link at an open boundary.
+        rows = np.array([row + [(0, 0, 0)] * (width - len(row)) for row in table])
+        return rows[..., 0], rows[..., 1], rows[..., 2]
+
+    def hop(self, theta: Array) -> Callable[[Array], Array]:
+        """The map `v -> hopping(theta) @ v` for a matrix `v`, which costs four products per site and column."""
+        site, link, sign = self._neighbours
+        phase = jnp.where(sign == 0, 0, jnp.exp(1j * sign * theta[link]))
+        return lambda v: jnp.einsum("xk,xkn->xn", phase, v[site])
 
     def divergence(self, field: Array) -> Array:
         """Sum over the links that leave a site minus the links that enter it."""
@@ -111,23 +125,25 @@ class GaugeLattice:
         return jnp.zeros(self.n_sites, field.dtype).at[i].add(field).at[j].add(-field)
 
 
-def covariant_orbitals(coefficients: Array, h: Array, occupied: Any, bound: float) -> Array:
-    r"""Orthonormal frame of the columns `occupied` of $\sum_nc_nT_n(h/b)$, with the `bound` $b\ge\|h\|$.
+def covariant_orbitals(coefficients: Array, hop: Callable, start: Array, bound: float) -> Array:
+    r"""Columns of $\sum_nc_nT_n(h/b)D$, with the `bound` $b\ge\|h\|$, not normalized.
 
-    Nothing is diagonalized, so derivatives of any order exist, also where levels cross, as long as the
-    columns stay linearly independent.
+    `hop` applies $h$ to a matrix, and `start` is $D$.
     """
-    start = jnp.eye(len(h), dtype=h.dtype)[:, jnp.asarray(occupied)]
 
     def step(carry, c):
         before, now = carry
-        return (now, 2 / bound * (h @ now) - before), c * now
+        return (now, 2 / bound * hop(now) - before), c * now
 
     # T_{-1} = T_1
-    _, terms = jax.lax.scan(step, (h @ start / bound, start), coefficients)
-    frame = jnp.sum(terms, axis=0)
+    _, terms = jax.lax.scan(step, (hop(start) / bound, start), coefficients)
+    return jnp.sum(terms, axis=0)
+
+
+def _orthonormalizer(frame: Array) -> Array:
+    """Matrix that makes the columns of `frame` orthonormal by multiplication from the right."""
     L = jnp.linalg.cholesky(frame.conj().T @ frame)
-    return jax.scipy.linalg.solve_triangular(L, frame.conj().T, lower=True).conj().T
+    return jax.scipy.linalg.solve_triangular(L, jnp.eye(len(L), dtype=L.dtype), lower=True).conj().T
 
 
 @jax.tree_util.register_dataclass
@@ -135,9 +151,41 @@ def covariant_orbitals(coefficients: Array, h: Array, occupied: Any, bound: floa
 class _GaugeState(Conditional):
     """A `Conditional` whose orbitals are orthonormal, so that the fermions do not change the weight of the angles."""
 
+    matter: "GaugeMatter" = field(metadata={"static": True})
+
     def log_probability(self, x: Array) -> Array:
         r"""$\ln|\Psi_G(\theta)|^2$, not normalized."""
         return self.control.log_probability(x)
+
+    def laplacian(self, theta: Array) -> Array:
+        r"""$\sum_l\partial_l^2K(y,\theta)/K(\theta,\theta)$ at $y=\theta$, with a single factorization per species.
+
+        $F(y)$ are the orbitals of `GaugeMatter.frames`. The orbitals $\tilde W(y)=F(y)R$ keep the normalization $R$ of
+        $y=\theta$, where $\tilde W=W$ is orthonormal. For
+        $\ln\det W^\dagger\tilde W-\frac12\ln\det\tilde W^\dagger\tilde W$ and $A=W^\dagger\partial\tilde W$ the derivatives are
+        $i\,\mathrm{Im}\,\mathrm{tr}A$ and $i\,\mathrm{Im}\,\mathrm{tr}W^\dagger\partial^2\tilde W-\mathrm{tr}A^2-\mathrm{tr}\,\partial\tilde W^\dagger\partial\tilde W+\frac12\mathrm{tr}(A+A^\dagger)^2$.
+        They are summed over the species and added to those of $\ln\Psi_G$. Every term of the result is the
+        second derivative plus the square of the first.
+        """
+        frames = lambda y: self.matter.frames(self.params, y)
+        scales = [_orthonormalizer(f) for f in frames(theta)]
+        orbitals = lambda y: tuple(f @ s for f, s in zip(frames(y), scales, strict=True))
+        loops = lambda y: self.control.log_psi(self.control.params, y)
+
+        def along(direction):
+            def slope(f):
+                return lambda y: jax.jvp(f, (y,), (direction,))
+
+            (_, first), (_, second) = jax.jvp(slope(loops), (theta,), (direction,))
+            (W, dW), (_, ddW) = jax.jvp(slope(orbitals), (theta,), (direction,))
+            for w, d, dd in zip(W, dW, ddW, strict=True):
+                A = w.conj().T @ d
+                first = first + 1j * jnp.trace(A).imag
+                second = second + 1j * jnp.sum(w.conj() * dd).imag - jnp.sum(A * A.T) - jnp.sum(jnp.abs(d) ** 2)
+                second = second + jnp.sum(jnp.abs(A + A.conj().T) ** 2) / 2
+            return second + first**2
+
+        return jnp.sum(jax.vmap(along)(jnp.eye(len(theta), dtype=theta.dtype)))
 
 
 @dataclass(frozen=True)
@@ -184,10 +232,15 @@ class GaugeMatter:
             value += plaquette * jnp.sum(b) + line @ f(winding) - b @ pair[self._pairs] @ b / 2
         return value
 
+    def frames(self, coefficients: Array, theta: Array) -> tuple[Array, ...]:
+        """Occupied orbitals of every species, not normalized."""
+        hop, identity = self.lattice.hop(theta), jnp.eye(self.lattice.n_sites, dtype=jnp.result_type(theta, 1j))
+        starts = (identity[:, jnp.asarray(o)] for o in self.occupied)
+        return tuple(covariant_orbitals(c, hop, s, 4.0) for c, s in zip(coefficients, starts, strict=True))
+
     def orbitals(self, coefficients: Array, theta: Array) -> tuple[Array, ...]:
         """One orthonormal frame per species."""
-        h = self.lattice.hopping(theta)
-        return tuple(covariant_orbitals(c, h, o, 4.0) for c, o in zip(coefficients, self.occupied, strict=True))
+        return tuple(f @ _orthonormalizer(f) for f in self.frames(coefficients, theta))
 
     def state(self, *, hopping: float = 0.2, flux: float = 0.0) -> Conditional:
         r"""A state near strong coupling: $g(h)=1+$ `hopping` $h/4$, and $\beta=$ `flux` for $\cos\theta_p$."""
@@ -200,7 +253,7 @@ class GaugeMatter:
         if self.degree:
             coefficients = coefficients.at[:, 1].set(hopping)
         target = Product((SlaterTarget(),) * species)
-        return _GaugeState(Amplitude(loops, self.log_loops), target, coefficients, self.orbitals)
+        return _GaugeState(Amplitude(loops, self.log_loops), target, coefficients, self.orbitals, self)
 
 
 @jax.tree_util.register_dataclass
@@ -234,7 +287,7 @@ class CompactQED:
         phase = jnp.exp(1j * theta)
         onsite = self.mass * self.lattice.signs + self.mu[:, None]
         return {
-            "electric": local.Kinetic(self.g2 / 2 * jnp.ones_like(theta)).local(state, theta),
+            "electric": -self.g2 / 2 * state.laplacian(theta),
             "magnetic": self.magnetic * (1 - jnp.cos(self.lattice.flux(theta))),
             "hopping": -2 * self.t * sum((phase * G[i, j]).real for G in moments),
             "onsite": jnp.sum(onsite * jnp.stack([jnp.diagonal(G).real for G in moments]), axis=0),

@@ -87,7 +87,8 @@ state = GaugeMatter(lattice, occupied=(odd,), degree=4).state()
 sampler = mc.Metropolis([mc.Block(mc.translate(period=2 * np.pi, single=True), repeat=4 * lattice.n_links)])
 theta = 2 * np.pi * jax.random.uniform(jax.random.key(1), (64, lattice.n_links))
 chains = sampler.warmup(state, sampler.init(jax.random.key(0), state, theta), 100)
-state, chains, history = mc.minimize(state, (H,), sampler, chains, optax.adam(0.02), steps=100, draws=2)
+state, chains, history = mc.minimize(state, (H,), sampler, chains, optax.sgd(0.05), steps=100, draws=2,
+                                     natural=True, shift=1e-2)
 ```
 
 The weight of the angles does not contain the fermions, so sweeps are cheap: move one link at a time and repeat often. Moves of all links at once lag behind the optimization, and the energy then diverges. `chunk` in `mc.minimize` bounds the memory on larger lattices.

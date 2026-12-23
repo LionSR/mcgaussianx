@@ -14,7 +14,7 @@ import jax
 import jax.numpy as jnp
 import optax
 from gaussianx.operator.local import local_value
-from gaussianx.vqs.conditional import Amplitude
+from gaussianx.vqs.conditional import Amplitude, Conditional
 from jax import Array
 from jax.flatten_util import ravel_pytree
 
@@ -150,7 +150,7 @@ def _energy_gradient(state: Any, operators: tuple, x: Any, T: Array, chunk: int 
 
     def total(state, z):
         values = local_value(operators, state, z)
-        log_p = jax.vmap(state.log_probability)(z)
+        log_p = jax.vmap(state.log_probability)(z).astype(values.real.dtype)
         weighted = values.real + jax.lax.stop_gradient(values.real) * log_p
         return (jnp.sum(weighted) / n, jnp.sum(log_p) / n), values
 
@@ -166,6 +166,39 @@ def _energy_gradient(state: Any, operators: tuple, x: Any, T: Array, chunk: int 
     entropy = jax.grad(lambda s: s.entropy())(state)
     mean = jnp.mean(values.real)
     return values, jax.tree.map(lambda a, b, s: a - mean * b - T * s, first, score, entropy)
+
+
+def _metric(state: Conditional, x: Any, chunk: int | None) -> Array:
+    r"""$\mathrm{Re}\langle\partial_a\Psi|(1-|\Psi\rangle\langle\Psi|)|\partial_b\Psi\rangle$ of a pure `Conditional` in all its real parameters.
+
+    It is the covariance of the logarithmic derivatives, as for an amplitude, plus the mean metric of
+    the traced target at fixed configuration.
+    """
+    flat, unravel = ravel_pytree(state)
+    inner, unravel_inner = ravel_pytree(state.params)
+
+    def parts(value):
+        return jnp.stack((value.real, value.imag * jnp.ones(())))
+
+    def ket(moved, z):
+        """Logarithm of the amplitude of `moved` at `z`, projected on the target of `state`."""
+        overlap = state.target.log_overlap(state.map(moved.params, z), state.map(state.params, z))
+        return moved.control.log_psi(moved.control.params, z) + overlap
+
+    def sample(z):
+        score = jax.jacrev(lambda q: parts(ket(unravel(q), z)))(flat)
+        overlap = lambda p, q: state.target.log_overlap(state.map(unravel_inner(p), z), state.map(unravel_inner(q), z))
+        mixed = jax.jacfwd(jax.jacrev(lambda p, q: overlap(p, q).real), 1)(inner, inner)
+        return score, mixed
+
+    score, mixed = jax.lax.map(sample, x, batch_size=len(jax.tree.leaves(x)[0]) if chunk is None else chunk)
+    n = len(score)
+    score = (score - jnp.mean(score, axis=0)).reshape(-1, len(flat))
+    metric = score.T @ score / n
+    zeros = jax.tree.map(jnp.zeros_like, state)
+    marked = copy.replace(zeros, params=jax.tree.map(jnp.ones_like, state.params))
+    where = jnp.flatnonzero(ravel_pytree(marked)[0], size=len(inner))
+    return metric.at[where[:, None], where].add(jnp.mean(mixed, axis=0))
 
 
 @partial(jax.jit, static_argnames=("sampler", "optimizer", "steps", "draws", "thin", "natural", "chunk"))
@@ -189,10 +222,10 @@ def minimize(
 
     Every step continues the chains with the current parameters, stores `draws` configurations
     per chain and applies `optimizer` to the gradient. The step sizes of the moves follow the state.
-    With `natural=True` the gradient of an `Amplitude` is replaced by the direction of imaginary time,
-    regularized by `shift`, so that `optax.sgd(tau)` makes steps of length `tau`. The entropy of an
-    `Amplitude` is zero, and `T` has no effect on it. `clip` limits its local energies as in
-    `natural_gradient`. `chunk` samples are differentiated together, which bounds the memory for states that
+    With `natural=True` the gradient of a pure state is replaced by the direction of imaginary time,
+    regularized by `shift`, so that `optax.sgd(tau)` makes steps of length `tau`. A pure state is an
+    `Amplitude`, or a `Conditional` of an `Amplitude` and a pure target; its entropy is zero, and `T`
+    has no effect on it. `clip` limits the local energies of an `Amplitude` as in `natural_gradient`. `chunk` samples are differentiated together, which bounds the memory for states that
     are not an `Amplitude`; it must divide the number of samples. The value recorded for a step was also used for its update; evaluate the final
     state on new samples.
 
@@ -202,8 +235,19 @@ def minimize(
         The final state, its chains and the `History`.
     """
     pure = isinstance(state, Amplitude)
-    if not pure and (natural or clip is not None):
-        raise TypeError("`natural` and `clip` need a pure state given by its amplitude.")
+    if clip is not None and not pure:
+        raise TypeError("`clip` needs a pure state given by its amplitude.")
+    if natural and not pure:
+        if (
+            not isinstance(state, Conditional)
+            or not isinstance(state.control, Amplitude)
+            or jax.tree.leaves(state.target)
+        ):
+            raise TypeError(
+                "`natural` needs a pure state: an Amplitude, or a Conditional of an Amplitude and a pure target."
+            )
+        if any(jnp.iscomplexobj(v) for v in jax.tree.leaves(state)):
+            raise TypeError("`natural` needs real parameters; store real and imaginary parts separately.")
 
     def covariance(state, x, deviation):
         """Its gradient is that of the energy, and has no noise in an eigenstate."""
@@ -222,7 +266,13 @@ def minimize(
         else:
             local, gradient = _energy_gradient(state, operators, x, T, chunk)
         value, variance = jnp.mean(local.real), jnp.var(local)
-        if natural:
+        if natural and not pure:
+            metric = _metric(state, x, chunk)
+            force, unravel = ravel_pytree(gradient)
+            regular = metric + shift * jnp.trace(metric) / len(force) * jnp.eye(len(force), dtype=force.dtype)
+            # The gradient of the energy is twice the overlap of the tangent vectors with H.
+            gradient = unravel(jax.scipy.linalg.solve(regular, force / 2, assume_a="pos"))
+        elif natural:
             g = natural_gradient(state.log_psi, state.params, x, local, shift=shift, clip=clip)
             gradient = copy.replace(state, params=jax.tree.map(jnp.negative, g.direction))
         elif pure:
