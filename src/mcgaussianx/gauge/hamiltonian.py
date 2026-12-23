@@ -1,17 +1,58 @@
 """The Kogut-Susskind Hamiltonian."""
 
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import ClassVar
 
 import jax
 import jax.numpy as jnp
+import numpy as np
+from gaussianx.operator.local import Kinetic
 from gaussianx.vqs.conditional import Between, Conditional
 from jax import Array
 
+from ..joint import hopping
 from .electric import laplacian
 from .lattice import GaugeLattice
 
 __all__ = ["KogutSusskind"]
+
+
+@dataclass(frozen=True)
+class _OnFields:
+    """Terms of the Hamiltonian as functions of a configuration `c` with sampled fermions."""
+
+    lattice: GaugeLattice
+    links: str
+    on: str
+
+    def move(self, c: dict, step: Array) -> dict:
+        step = step.reshape(self.lattice.n_links, -1)  # `Kinetic` numbers all directions
+        return {**c, self.links: self.lattice.group.displace(c[self.links], step)}
+
+    def amplitudes(self, params: tuple, c: dict) -> Array:
+        t, mu = params
+        U = self.lattice.group.matrix(c[self.links]).ravel()
+        return jnp.tile(-t * jnp.concatenate((U, U.conj())), len(mu))
+
+
+# Methods are equal only if they belong to the same object, and new functions would compile again.
+_on_fields = lru_cache(maxsize=None)(_OnFields)
+
+
+@jax.tree_util.register_dataclass
+@dataclass(frozen=True, eq=False)
+class _Potential:
+    """Magnetic energy, mass and chemical potentials at sampled links and occupations."""
+
+    hamiltonian: "KogutSusskind"
+    fields: _OnFields = field(metadata={"static": True})
+
+    def local(self, state: Conditional, c: dict) -> Array:
+        """The energy of the configuration, whatever the state."""
+        H = self.hamiltonian
+        n = c[self.fields.on].reshape(len(H.mu), H.lattice.n_sites, -1).sum(-1)
+        return sum(jnp.sum(v) for v in H.potential(c[self.fields.links], n).values())
 
 
 @jax.tree_util.register_dataclass
@@ -62,11 +103,36 @@ class KogutSusskind:
         hops = [U * G[i, :, j, :] + (U.conj() * jnp.matrix_transpose(G[j, :, i, :])) for G in moments]
         return {
             "electric": -self.g2 / 2 * laplacian(state, theta),
-            "magnetic": self.magnetic * (1 - self.lattice.plaquette_traces(theta).real),
             "hopping": -self.t * sum(jnp.sum(v, axis=(-2, -1)) for v in hops),
+            **self.potential(theta, density),
+        }
+
+    def potential(self, theta: Array, density: Array) -> dict[str, Array]:
+        """Magnetic energy per plaquette and on-site energy per site, for a `density` of shape `(species, sites)`."""
+        return {
+            "magnetic": self.magnetic * (1 - self.lattice.plaquette_traces(theta).real),
             "onsite": jnp.sum((self.mass * self.lattice.signs + self.mu[:, None]) * density, axis=0),
         }
 
     def local(self, state: Conditional | Between, theta: Array) -> Array:
         """Local energy at `theta`."""
         return sum(jnp.sum(v) for v in self.densities(state, theta).values())
+
+    def sampled(self, *, links: str = "link", on: str = "fermion") -> tuple:
+        """Operators for `mc.minimize` with the fermions sampled too, for `mc.sample_both(state, x=links, on=on)`.
+
+        The occupations are ordered by species, then sites, then colors. Their sum is this Hamiltonian.
+        """
+        lattice, species = self.lattice, len(self.mu)
+        colors = np.arange(lattice.group.colors)
+        i, j = (len(colors) * end[:, None] + colors for end in lattice.links.T)
+        forward = np.stack(np.broadcast_arrays(i[:, :, None], j[:, None, :]), -1).reshape(-1, 2)
+        both = np.concatenate((forward, forward[:, ::-1]))
+        bonds = np.concatenate([both + k * lattice.n_sites * len(colors) for k in range(species)])
+        fields = _on_fields(lattice, links, on)
+        weights = jnp.broadcast_to(self.g2 / 2, lattice.n_links * lattice.group.dimension)
+        return (
+            Kinetic(weights, fields.move),
+            hopping(bonds, fields.amplitudes, (self.t, self.mu), on=on),
+            _Potential(self, fields),
+        )
