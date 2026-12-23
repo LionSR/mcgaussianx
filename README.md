@@ -72,7 +72,7 @@ All blocks are accepted with the full weight. Step sizes are tuned in `warmup` a
 
 ## Local updates without diagonalization
 
-`LocalSweep` obtains the change of the fermion determinant from a contour integral of the Green's function and updates that function by low-rank matrices. A sweep over $N$ sites costs $O(N^3)$ instead of $O(N^4)$. Milliseconds per sweep and chain on an A100, in single precision with `delay=16` ([all timings](benchmarks/local_sweep/timing.csv)):
+`LocalSweep` obtains the change of the fermion determinant from a contour integral of the Green's function and updates that function by low-rank matrices. A sweep over $N$ sites costs $O(N^3)$ instead of $O(N^4)$. `LocalSweep` leaves out one entry in eight at random, the other method none. Milliseconds per sweep and chain on an A100, in single precision with `delay=16` ([all timings](benchmarks/local_sweep/timing.csv)):
 
 | Lattice | Chains | `LocalSweep` | one diagonalization per proposal |
 |---|---|---|---|

@@ -133,13 +133,14 @@ def _log_det_and_solve(g: Array, delta: Array) -> tuple[Array, Array]:
 class LocalSweep:
     r"""`repeat` sweeps of a field of a `ClassicalField`, with low-rank updates.
 
-    A sweep proposes changes of random entries, on average at least one of each. A fixed order would not be
-    ergodic for `flip` where every proposal is accepted.
+    A sweep visits the entries in order and leaves out each one with probability 1/8. The omissions do not
+    depend on the configuration, so the target distribution stays invariant. Without them, `flip` would
+    alternate between two configurations where every proposal is accepted.
 
     The leading axis of the field `on` counts its entries. A change of entry $e$ may alter $h(x)$
     only within rows and columns `sites[e]`, for instance one site for an ion, the two ends of a link, or
     both spin orbitals of a local moment. `move` is any move without gradient, applied to one entry. The
-    state must have a `contour`. After every `delay` proposals $G$ is updated by one matrix product; it is
+    state must have a `contour`. After every `delay` entries $G$ is updated by one matrix product; it is
     computed from the levels of $h$ at the start of every sweep.
     """
 
@@ -180,10 +181,12 @@ class LocalSweep:
         nodes = state.contour.nodes + state.mu
         delay = min(self.delay, n_entries)
         groups = -(-n_entries // delay)
+        # Indices from `n_entries` on fill up the last group. They are never active.
+        order = jnp.arange(groups * delay).reshape(groups, delay)
 
         def attempt(carry, inputs):
             x, log_p, block = carry
-            slot, e, key = inputs
+            slot, e, active, key = inputs
             S = sites[e]
             propose_key, accept_key = jax.random.split(key)
             value = x if self.on is None else x[self.on]
@@ -197,15 +200,17 @@ class LocalSweep:
             fermions = state.species * jnp.sum((state.contour.weights * log_det).imag)
             field = state.beta * (state.potential(state.params, x) - state.potential(state.params, new))
             change = fermions + field
-            accept = -jax.random.exponential(accept_key, (), log_p.dtype) < change + correction
+            accept = active & (-jax.random.exponential(accept_key, (), log_p.dtype) < change + correction)
             block = block + jnp.where(accept, columns @ middle, 0) @ rows
             x = jax.tree.map(lambda a, b: jnp.where(accept, a, b), new, x)
             return (x, jnp.where(accept, log_p + change, log_p), block), accept
 
-        def group(carry, key):
+        def group(carry, inputs):
             x, log_p, G = carry
+            entries, key = inputs
             choice, key = jax.random.split(key)
-            entries = jax.random.randint(choice, (delay,), 0, n_entries)
+            active = (entries < n_entries) & jax.random.bernoulli(choice, 7 / 8, (delay,))
+            entries = entries % n_entries
             # All changes of the group lie in the rows and columns B, so that G' = G + G[:, B] M G[B, :].
             # The block [[G_BB, 1], [1, 0]] obeys the same update as G and turns its last corner into M.
             B = sites[entries].ravel()
@@ -213,16 +218,16 @@ class LocalSweep:
             b = len(B)
             one = jnp.broadcast_to(jnp.eye(b, dtype=G.dtype), (len(G), b, b))
             block = jnp.block([[columns[:, B], one], [one, jnp.zeros_like(one)]])
-            inputs = jnp.arange(delay), entries, jax.random.split(key, delay)
+            inputs = jnp.arange(delay), entries, active, jax.random.split(key, delay)
             (x, log_p, block), accepted = jax.lax.scan(attempt, (x, log_p, block), inputs)
-            return (x, log_p, G + (columns @ block[:, b:, b:]) @ rows), jnp.sum(accepted)
+            return (x, log_p, G + (columns @ block[:, b:, b:]) @ rows), (jnp.sum(accepted), jnp.sum(active))
 
         def sweep(carry, key):
             x, log_p = carry
             levels, modes = jnp.linalg.eigh(state.hopping(state.params, x))
             G = (modes / (nodes[:, None, None] - levels)) @ modes.conj().T
-            (x, log_p, _), accepted = jax.lax.scan(group, (x, log_p, G), jax.random.split(key, groups))
-            return (x, log_p), jnp.sum(accepted)
+            (x, log_p, _), counts = jax.lax.scan(group, (x, log_p, G), (order, jax.random.split(key, groups)))
+            return (x, log_p), counts
 
-        (x, log_p), accepted = jax.lax.scan(sweep, (x, log_p), jax.random.split(key, self.repeat))
-        return x, log_p, jnp.sum(accepted) / jnp.asarray(self.repeat * groups * delay, log_p.dtype)
+        (x, log_p), (accepted, proposed) = jax.lax.scan(sweep, (x, log_p), jax.random.split(key, self.repeat))
+        return x, log_p, jnp.sum(accepted) / jnp.maximum(1, jnp.sum(proposed)).astype(log_p.dtype)
