@@ -12,6 +12,6 @@
 | Paper | First target | Missing |
 |---|---|---|
 | Xie, Zhang & Wang, [arXiv:2105.08644](https://arxiv.org/abs/2105.08644) | three electrons in a quantum dot at β = 10, table of the appendix | a flow that commutes with permutations |
-| Bender, Emonts & Cirac, [arXiv:2304.05916](https://arxiv.org/abs/2304.05916) | compact QED in two dimensions coupled to fermions | the state exists in `mcgaussianx.gauge`; larger lattices need a faster electric energy |
+| Bender, Emonts & Cirac, [arXiv:2304.05916](https://arxiv.org/abs/2304.05916) | compact QED in two dimensions coupled to fermions | the state exists in `mcgaussianx.gauge`; the runs |
 | Bleiziffer, Wang & Shi, [arXiv:2612.03288](https://arxiv.org/abs/2612.03288) | 21 polar molecules, Fig. 1 | Pfaffians of orbitals in continuous space |
 | Gao & Günnemann, [arXiv:2405.14762](https://arxiv.org/abs/2405.14762) | second-row atoms, Fig. 3 | the same |

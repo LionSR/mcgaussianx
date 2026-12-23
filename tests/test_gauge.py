@@ -1,4 +1,4 @@
-"""Compact QED against the exact ground state of one plaquette, and gauge invariance on a torus."""
+"""U(1) and SU(2) gauge theory with fermions against exact energies, and gauge invariance on a torus."""
 
 import itertools
 
@@ -12,7 +12,7 @@ from gaussianx.operator.local import Kinetic
 from scipy.sparse.linalg import eigsh
 
 import mcgaussianx as mc
-from mcgaussianx.gauge import CompactQED, GaugeLattice, GaugeMatter
+from mcgaussianx.gauge import SU2, GaugeLattice, GaugeMatter, KogutSusskind
 
 
 @pytest.fixture(autouse=True)
@@ -67,10 +67,10 @@ def test_one_plaquette_reaches_the_exact_energy(occupied):
     lattice = GaugeLattice((2, 2), periodic=False)
     couplings = dict(g2=1.0, magnetic=1.0, t=1.0, mass=0.3)
     exact = exact_energy(lattice, occupied, **couplings, cutoff=6)
-    H = CompactQED(lattice, *(jnp.asarray(v) for v in couplings.values()), jnp.zeros(len(occupied)))
+    H = KogutSusskind(lattice, *(jnp.asarray(v) for v in couplings.values()), jnp.zeros(len(occupied)))
     state = GaugeMatter(lattice, occupied, degree=3).state()
     sampler = mc.Metropolis([mc.Block(mc.translate(period=2 * np.pi), repeat=4)])
-    x = 2 * np.pi * jax.random.uniform(jax.random.key(1), (256, lattice.n_links))
+    x = lattice.random(jax.random.key(1), (256,))
     chains = sampler.warmup(state, sampler.init(jax.random.key(0), state, x), 100)
     state, chains, _ = mc.minimize(
         state, (H,), sampler, chains, optax.sgd(0.1), steps=100, draws=2, natural=True, shift=1e-2, chunk=128
@@ -85,7 +85,7 @@ def test_gauge_invariance_and_gauss_law_on_a_torus():
     lattice = GaugeLattice((4, 2))
     occupied = (1, 2, 5, 6), (1, 2)
     state = GaugeMatter(lattice, occupied, degree=3).state(hopping=0.4, flux=0.3)
-    H = CompactQED(lattice, *(jnp.asarray(v) for v in (0.7, 1.1, 1.0, 0.2)), jnp.array([0.1, -0.1]))
+    H = KogutSusskind(lattice, *(jnp.asarray(v) for v in (0.7, 1.1, 1.0, 0.2)), jnp.array([0.1, -0.1]))
     rng = np.random.default_rng(0)
     theta = jnp.asarray(rng.uniform(0, 2 * np.pi, lattice.n_links))
     angle = jnp.asarray(rng.normal(size=lattice.n_sites))
@@ -104,3 +104,48 @@ def test_gauge_invariance_and_gauss_law_on_a_torus():
     static = np.bincount(np.concatenate(occupied), minlength=lattice.n_sites)
     np.testing.assert_allclose(lattice.divergence(field), density - static, atol=1e-10)
     assert abs(density - static).max() > 1e-3
+
+
+def test_su2_meson_on_one_link():
+    """Two sites with two colors, where the amplitudes of a full site, a meson and the other full site are known."""
+    lattice = GaugeLattice((2, 1), periodic=False, group=SU2())
+    state = GaugeMatter(lattice, ((1,),), degree=1).state(hopping=1.3)
+    g2, t, mass = 0.7, 0.9, 0.4
+    H = KogutSusskind(lattice, *(jnp.asarray(v) for v in (g2, 1.0, t, mass)), jnp.zeros(1))
+    c, s = np.cos(np.arctan(1.3 / 4)), np.sin(np.arctan(1.3 / 4))
+    meson = 2 * (c * s) ** 2
+    exact = g2 / 2 * 3 / 4 * meson - 4 * t * c * s + 2 * mass * (s**2 - c**2)
+    links = lattice.random(jax.random.key(0), (3,))
+    np.testing.assert_allclose(jax.vmap(H.local, (None, 0))(state, links), exact, rtol=1e-12)
+
+
+def test_su2_plaquette_without_fermions():
+    """The levels of one plaquette follow from the characters of SU(2)."""
+    lattice, g2, magnetic = GaugeLattice((2, 2), periodic=False, group=SU2()), 1.0, 2.0
+    j = np.arange(30) / 2
+    step = np.eye(30, k=1) + np.eye(30, k=-1)
+    exact = np.linalg.eigvalsh(np.diag(2 * g2 * j * (j + 1) + magnetic) - magnetic / 2 * step)[0]
+    state = GaugeMatter(lattice, ((1, 2),), degree=0).state()
+    H = KogutSusskind(lattice, *(jnp.asarray(v) for v in (g2, magnetic, 0.0, 0.0)), jnp.zeros(1))
+    sampler = mc.Metropolis([mc.Block(mc.sphere(1.0), repeat=16)])
+    chains = sampler.warmup(
+        state, sampler.init(jax.random.key(0), state, lattice.random(jax.random.key(1), (256,))), 100
+    )
+    state, chains, history = mc.minimize(
+        state, (H,), sampler, chains, optax.sgd(0.1), steps=100, draws=2, natural=True, shift=1e-2, chunk=128
+    )
+    assert abs(history.value[-40:].mean() / exact - 1) < 0.005
+
+
+def test_su2_gauge_invariance_on_a_torus():
+    lattice = GaugeLattice((4, 2), group=SU2())
+    state = GaugeMatter(lattice, ((1, 2, 5, 6), (1, 2)), degree=3).state(hopping=0.4, flux=0.3)
+    H = KogutSusskind(lattice, *(jnp.asarray(v) for v in (0.7, 1.1, 1.0, 0.2)), jnp.array([0.1, -0.1]))
+    links = lattice.random(jax.random.key(0))
+    V = SU2().matrix(SU2().random(jax.random.key(1), (lattice.n_sites,)))
+    i, j = lattice.links.T
+    U = V[i] @ SU2().matrix(links) @ V[j].conj().mT
+    moved = jnp.stack((U[:, 0, 0].real, U[:, 0, 1].imag, U[:, 0, 1].real, U[:, 0, 0].imag), axis=-1)
+    for name, value in H.densities(state, links).items():
+        np.testing.assert_allclose(H.densities(state, moved)[name], value, atol=1e-10)
+    np.testing.assert_allclose(state.log_probability(moved), state.log_probability(links), atol=1e-10)

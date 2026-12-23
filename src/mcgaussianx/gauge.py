@@ -1,12 +1,12 @@
-r"""U(1) lattice gauge theory with dynamical fermions, in the basis of the link angles.
+r"""U(1) and SU(2) lattice gauge theory with dynamical fermions, in the basis of the links.
 
 A state is $|\Psi\rangle=\int d\theta\,\Psi_G(\theta)\,|\theta\rangle\otimes|\Psi_F(\theta)\rangle$ with a function of closed loops
-$\Psi_G$ and Slater determinants $\Psi_F(\theta)$. The angles are sampled without truncation and the
+$\Psi_G$ and Slater determinants $\Psi_F(\theta)$. The links $\theta$ are sampled without truncation and the
 fermions are traced exactly. No sign problem arises at any filling, since the weight is $|\Psi_G|^2$.
 
-The occupied orbitals are the columns of $g(h(\theta))D$. Here $h_{xy}(\theta)=e^{i\theta_{xy}}$ is the covariant
-hopping matrix, $D$ selects the sites that are occupied at strong coupling, and $g$ is a variational
-polynomial. A gauge transformation multiplies $h^nD$ by phases of its rows and columns, so the
+The occupied orbitals are the columns of $g(h(\theta))D$. Here $h_{xy}(\theta)=U_{xy}$ is the covariant
+hopping matrix, with $U_{xy}=e^{i\theta_{xy}}$ for U(1), $D$ selects the sites that are occupied at strong coupling, and $g$ is a variational
+polynomial. A gauge transformation rotates the rows and columns of $h^nD$ site by site, so the
 state obeys Gauss's law for every $g$. At half filling $g=1$ is the ground state at strong coupling, and
 a step function $g$ fills the negative levels of $-h(\theta)$. This is close to the ansatz of Bender, Emonts
 and Cirac (arXiv:2304.05916, Eq. 16), which has an independent angle for every pair of levels
@@ -15,7 +15,7 @@ $\pm\lambda_i(\theta)$. Here the angle is a function of $\lambda_i(\theta)$, and
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from functools import cached_property
+from functools import cached_property, reduce
 
 import jax
 import jax.numpy as jnp
@@ -23,22 +23,73 @@ import numpy as np
 from gaussianx.vqs.conditional import Amplitude, Conditional, Product, SlaterTarget
 from jax import Array
 
-__all__ = ["CompactQED", "GaugeLattice", "GaugeMatter", "covariant_orbitals"]
+__all__ = ["SU2", "U1", "GaugeLattice", "GaugeMatter", "KogutSusskind", "covariant_orbitals"]
+
+
+@dataclass(frozen=True)
+class U1:
+    """Links are angles, and `mcgaussianx.translate(period=2 * jnp.pi)` moves them."""
+
+    colors = 1
+    dimension = 1
+    link_shape = ()
+    complex_traces = True
+
+    def matrix(self, links: Array) -> Array:
+        """The phases as matrices of size 1."""
+        return jnp.exp(1j * links)[..., None, None]
+
+    def displace(self, links: Array, s: Array) -> Array:
+        """Add `s[..., 0]` to the angles."""
+        return links + s[..., 0]
+
+    def random(self, key: Array, shape: tuple) -> Array:
+        """Uniform angles."""
+        return jax.random.uniform(key, shape, maxval=2 * jnp.pi)
+
+
+@dataclass(frozen=True)
+class SU2:
+    r"""Links are unit quaternions $q$ with $U=q_0+iq\cdot\sigma$, and `mcgaussianx.sphere` moves them."""
+
+    colors = 2
+    dimension = 3
+    link_shape = (4,)
+    complex_traces = False
+
+    def matrix(self, links: Array) -> Array:
+        """The links as 2x2 matrices."""
+        a, b, c, d = jnp.moveaxis(links, -1, 0)
+        return jnp.stack((a + 1j * d, c + 1j * b, -c + 1j * b, a - 1j * d), axis=-1).reshape(*a.shape, 2, 2)
+
+    def displace(self, links: Array, s: Array) -> Array:
+        r"""$Ue^{is\cdot\sigma/2}$ to second order in `s`, as the electric energy needs."""
+        q, v, half = links[..., :1], links[..., 1:], s / 2
+        # (q + i v.sigma)(1 + i h.sigma) = q - v.h + i(q h + v - v x h).sigma
+        scalar = q - jnp.sum(v * half, axis=-1, keepdims=True)
+        first = jnp.concatenate((scalar, v + q * half - jnp.cross(v, half)), axis=-1)
+        return first - links * jnp.sum(half**2, axis=-1, keepdims=True) / 2
+
+    def random(self, key: Array, shape: tuple) -> Array:
+        """Links distributed by the Haar measure."""
+        q = jax.random.normal(key, (*shape, 4))
+        return q / jnp.linalg.norm(q, axis=-1, keepdims=True)
 
 
 @dataclass(frozen=True)
 class GaugeLattice:
-    """Rectangular lattice with one angle per link, `theta` of shape `(n_links,)`.
+    """Rectangular lattice with an element of `group` on every link, `theta` of shape `(n_links, *group.link_shape)`.
 
-    Sites count along the last axis first. The angle of a link is the phase of a hop from the second
-    to the first site of its row in `links`.
+    Sites count along the last axis first, and the colors of one site are adjacent. The matrix of a link
+    belongs to a hop from the second to the first site of its row in `links`.
     """
 
     shape: tuple[int, int]
     periodic: bool = True
+    group: U1 | SU2 = U1()
 
     @cached_property
-    def _tables(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    def _tables(self) -> tuple[np.ndarray, np.ndarray, list[list[int]]]:
         number, links = {}, []
         for axis in (0, 1):
             for x in np.ndindex(self.shape):
@@ -50,12 +101,11 @@ class GaugeLattice:
             for x in np.ndindex(self.shape)
             if self.periodic or (x[0] + 1 < self.shape[0] and x[1] + 1 < self.shape[1])
         ]
-        winding = np.zeros((2 if self.periodic else 0, len(links)))
-        for axis in range(len(winding)):
-            for step in range(self.shape[axis]):
-                x = (step, 0) if axis == 0 else (0, step)
-                winding[axis, number[(*x, axis)]] = 1
-        return np.array(links), np.array(plaquettes, dtype=int).reshape(-1, 4), winding
+        lines = [
+            [number[(*((step, 0) if axis == 0 else (0, step)), axis)] for step in range(self.shape[axis])]
+            for axis in ((0, 1) if self.periodic else ())
+        ]
+        return np.array(links), np.array(plaquettes, dtype=int).reshape(-1, 4), lines
 
     def _next(self, x: tuple, axis: int) -> tuple:
         return tuple((c + (a == axis)) % n for a, (c, n) in enumerate(zip(x, self.shape, strict=True)))
@@ -81,7 +131,7 @@ class GaugeLattice:
 
     @property
     def plaquettes(self) -> np.ndarray:
-        """The four links of every plaquette, which count with the signs (1, 1, -1, -1)."""
+        """The four links of every plaquette, of which the last two are traversed backwards."""
         return self._tables[1]
 
     @cached_property
@@ -89,21 +139,34 @@ class GaugeLattice:
         """Staggered sign of every site, 1 at the origin."""
         return np.array([(-1) ** sum(x) for x in np.ndindex(self.shape)])
 
-    def flux(self, theta: Array) -> Array:
-        """Sum of the angles around every plaquette."""
-        return theta[self.plaquettes] @ jnp.array([1, 1, -1, -1], theta.dtype)
+    def random(self, key: Array, batch: tuple = ()) -> Array:
+        """Independent uniform links."""
+        return self.group.random(key, (*batch, self.n_links))
 
-    def winding(self, theta: Array) -> Array:
-        """Sums of the angles along the two closed lines through the origin; empty for open boundaries."""
-        return jnp.asarray(self._tables[2], theta.dtype) @ theta
+    def _trace(self, matrix: Array) -> Array:
+        return jnp.trace(matrix, axis1=-2, axis2=-1) / self.group.colors
+
+    def plaquette_traces(self, theta: Array) -> Array:
+        r"""$\mathrm{tr}\,U_p$ divided by the number of colors, which is $e^{i\theta_p}$ for U(1)."""
+        a, b, c, d = jnp.moveaxis(self.group.matrix(theta)[self.plaquettes], 1, 0)
+        return self._trace(a @ b @ (d @ c).conj().mT)
+
+    def line_traces(self, theta: Array) -> Array:
+        """The same for the two closed lines through the origin; empty for open boundaries."""
+        U = self.group.matrix(theta)
+        lines = [self._trace(reduce(jnp.matmul, [U[link] for link in line])) for line in self._tables[2]]
+        return jnp.stack(lines) if lines else jnp.zeros(0, U.dtype)
 
     def hopping(self, theta: Array) -> Array:
-        r"""Hermitian matrix with $h_{x,x+e}=e^{i\theta_{x,x+e}}$."""
-        return self.hop(theta)(jnp.eye(self.n_sites, dtype=jnp.result_type(theta, 1j)))
+        r"""Hermitian matrix with the blocks $h_{x,x+e}=U_{x,x+e}$."""
+        size = self.n_sites * self.group.colors
+        return self.hop(theta)(jnp.eye(size, dtype=jnp.result_type(theta, 1j)))
 
     @cached_property
     def _neighbours(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """For every site, up to four links: the site at the other end, the link, and the sign of its angle."""
+        """For every site, up to four links: the site at the other end, the link, and whether it is
+        traversed forwards (1) or backwards (-1).
+        """
         table = [[] for _ in range(self.n_sites)]
         for link, (i, j) in enumerate(self.links):
             table[i].append((j, link, 1))
@@ -114,10 +177,15 @@ class GaugeLattice:
         return rows[..., 0], rows[..., 1], rows[..., 2]
 
     def hop(self, theta: Array) -> Callable[[Array], Array]:
-        """The map `v -> hopping(theta) @ v` for a matrix `v`, which costs four products per site and column."""
+        """The map `v -> hopping(theta) @ v` for a matrix `v`, without the zeros of `hopping`."""
         site, link, sign = self._neighbours
-        phase = jnp.where(sign == 0, 0, jnp.exp(1j * sign * theta[link]))
-        return lambda v: jnp.einsum("xk,xkn->xn", phase, v[site])
+        U, sign, c = self.group.matrix(theta)[link], sign[..., None, None], self.group.colors
+        U = jnp.where(sign == 0, 0, jnp.where(sign > 0, U, U.conj().mT))
+
+        def apply(v):
+            return jnp.einsum("xkab,xkbn->xan", U, v.reshape(self.n_sites, c, -1)[site]).reshape(v.shape)
+
+        return apply
 
     def divergence(self, field: Array) -> Array:
         """Sum over the links that leave a site minus the links that enter it."""
@@ -149,7 +217,7 @@ def _orthonormalizer(frame: Array) -> Array:
 @jax.tree_util.register_dataclass
 @dataclass(frozen=True, eq=False)
 class _GaugeState(Conditional):
-    """A `Conditional` whose orbitals are orthonormal, so that the fermions do not change the weight of the angles."""
+    """A `Conditional` whose orbitals are orthonormal, so that the fermions do not change the weight of the links."""
 
     matter: "GaugeMatter" = field(metadata={"static": True})
 
@@ -158,7 +226,9 @@ class _GaugeState(Conditional):
         return self.control.log_probability(x)
 
     def laplacian(self, theta: Array) -> Array:
-        r"""$\sum_l\partial_l^2K(y,\theta)/K(\theta,\theta)$ at $y=\theta$, with a single factorization per species.
+        r"""$\sum_s\partial_s^2K(y(s),\theta)/K(\theta,\theta)$ at $s=0$, with a single factorization per species.
+
+        The displacements $s$ of the links along the group, `group.displace`, start at $y(0)=\theta$.
 
         $F(y)$ are the orbitals of `GaugeMatter.frames`. The orbitals $\tilde W(y)=F(y)R$ keep the normalization $R$ of
         $y=\theta$, where $\tilde W=W$ is orthonormal. For
@@ -167,17 +237,20 @@ class _GaugeState(Conditional):
         They are summed over the species and added to those of $\ln\Psi_G$. Every term of the result is the
         second derivative plus the square of the first.
         """
+        lattice = self.matter.lattice
+        origin = jnp.zeros((lattice.n_links, lattice.group.dimension), theta.dtype)
         frames = lambda y: self.matter.frames(self.params, y)
         scales = [_orthonormalizer(f) for f in frames(theta)]
-        orbitals = lambda y: tuple(f @ s for f, s in zip(frames(y), scales, strict=True))
-        loops = lambda y: self.control.log_psi(self.control.params, y)
+        links = lambda s: lattice.group.displace(theta, s)
+        orbitals = lambda s: tuple(f @ R for f, R in zip(frames(links(s)), scales, strict=True))
+        loops = lambda s: self.control.log_psi(self.control.params, links(s))
 
         def along(direction):
             def slope(f):
                 return lambda y: jax.jvp(f, (y,), (direction,))
 
-            (_, first), (_, second) = jax.jvp(slope(loops), (theta,), (direction,))
-            (W, dW), (_, ddW) = jax.jvp(slope(orbitals), (theta,), (direction,))
+            (_, first), (_, second) = jax.jvp(slope(loops), (origin,), (direction,))
+            (W, dW), (_, ddW) = jax.jvp(slope(orbitals), (origin,), (direction,))
             for w, d, dd in zip(W, dW, ddW, strict=True):
                 A = w.conj().T @ d
                 first = first + 1j * jnp.trace(A).imag
@@ -185,22 +258,22 @@ class _GaugeState(Conditional):
                 second = second + jnp.sum(jnp.abs(A + A.conj().T) ** 2) / 2
             return second + first**2
 
-        return jnp.sum(jax.vmap(along)(jnp.eye(len(theta), dtype=theta.dtype)))
+        return jnp.sum(jax.vmap(along)(jnp.eye(origin.size, dtype=theta.dtype).reshape(-1, *origin.shape)))
 
 
 @dataclass(frozen=True)
 class GaugeMatter:
-    r"""Variational states of U(1) links and fermions on `lattice`.
+    r"""Variational states of the links and fermions on `lattice`.
 
-    `occupied` has one tuple of sites per species: the positions of its fermions at strong coupling, which
-    also fix the static charges. `degree` is that of the polynomial $g$. The function of the loops is
+    `occupied` has one tuple of sites per species: the sites that are full, with every color, at strong
+    coupling. For U(1) they also fix the static charges; for SU(2) a full site is a singlet, and there are none. `degree` is that of the polynomial $g$. The function of the loops is
 
     $$
-    \ln\Psi_G=-\tfrac12\sum_{pp'}\big(\alpha_{pp'}\cos\theta_p\cos\theta_{p'}+\alpha'_{pp'}\sin\theta_p\sin\theta_{p'}\big)
-    +\beta\cdot(\cos,\sin)(\theta_p,\theta_{\mathrm{winding}}),
+    \ln\Psi_G=-\tfrac12\sum_{pp'}\big(\alpha_{pp'}b_pb_{p'}+\alpha'_{pp'}b'_pb'_{p'}\big)
+    +\beta\cdot(b,b')_{p,\mathrm{lines}},
     $$
 
-    where on a periodic lattice $\alpha$ depends only on the displacement between the plaquettes, up to its sign.
+    with $b+ib'$ from `plaquette_traces` and `line_traces`. For SU(2) $b'=0$. On a periodic lattice $\alpha$ depends only on the displacement between the plaquettes, up to its sign.
 
     Every species is a determinant at fixed angles. Two species that occupy opposite sublattices form a
     Neel state at strong coupling and miss its spin fluctuations; there the energy is well above the exact one.
@@ -224,18 +297,19 @@ class GaugeMatter:
 
     def log_loops(self, params: dict, theta: Array) -> Array:
         r"""$\ln\Psi_G(\theta)$, real for real parameters."""
-        flux, winding = self.lattice.flux(theta), self.lattice.winding(theta)
+        plaquettes, lines = self.lattice.plaquette_traces(theta), self.lattice.line_traces(theta)
         value = 0.0
-        for name, f in (("cos", jnp.cos), ("sin", jnp.sin)):
-            pair, plaquette, line = params["pair_" + name], params["flux_" + name], params["winding_" + name]
-            b = f(flux)
-            value += plaquette * jnp.sum(b) + line @ f(winding) - b @ pair[self._pairs] @ b / 2
+        for part, p in params.items():
+            b, line = getattr(plaquettes, part), getattr(lines, part)
+            value += p["plaquette"] * jnp.sum(b) + p["line"] @ line - b @ p["pair"][self._pairs] @ b / 2
         return value
 
     def frames(self, coefficients: Array, theta: Array) -> tuple[Array, ...]:
         """Occupied orbitals of every species, not normalized."""
-        hop, identity = self.lattice.hop(theta), jnp.eye(self.lattice.n_sites, dtype=jnp.result_type(theta, 1j))
-        starts = (identity[:, jnp.asarray(o)] for o in self.occupied)
+        colors = self.lattice.group.colors
+        size = self.lattice.n_sites * colors
+        hop, identity = self.lattice.hop(theta), jnp.eye(size, dtype=jnp.result_type(theta, 1j))
+        starts = (identity[:, (colors * np.array(o)[:, None] + np.arange(colors)).ravel()] for o in self.occupied)
         return tuple(covariant_orbitals(c, hop, s, 4.0) for c, s in zip(coefficients, starts, strict=True))
 
     def orbitals(self, coefficients: Array, theta: Array) -> tuple[Array, ...]:
@@ -243,12 +317,17 @@ class GaugeMatter:
         return tuple(f @ _orthonormalizer(f) for f in self.frames(coefficients, theta))
 
     def state(self, *, hopping: float = 0.2, flux: float = 0.0) -> Conditional:
-        r"""A state near strong coupling: $g(h)=1+$ `hopping` $h/4$, and $\beta=$ `flux` for $\cos\theta_p$."""
+        r"""A state near strong coupling: $g(h)=1+$ `hopping` $h/4$, and $\beta=$ `flux` for $b_p$."""
         species, n = len(self.occupied), len(self.lattice.plaquettes)
-        lines = jnp.zeros(2 if self.lattice.periodic else 0)
-        loops = {"pair_cos": jnp.zeros(n**2 if not self.lattice.periodic else n), "flux_cos": jnp.asarray(float(flux))}
-        loops |= {"pair_sin": jnp.zeros_like(loops["pair_cos"]), "flux_sin": jnp.zeros(())}
-        loops |= {"winding_cos": lines, "winding_sin": lines}
+        pair = jnp.zeros(n if self.lattice.periodic else n**2)
+        real = {
+            "pair": pair,
+            "plaquette": jnp.asarray(float(flux)),
+            "line": jnp.zeros(2 if self.lattice.periodic else 0),
+        }
+        loops = {"real": real}
+        if self.lattice.group.complex_traces:
+            loops["imag"] = jax.tree.map(jnp.zeros_like, real)
         coefficients = jnp.zeros((species, self.degree + 1)).at[:, 0].set(1.0)
         if self.degree:
             coefficients = coefficients.at[:, 1].set(hopping)
@@ -258,15 +337,16 @@ class GaugeMatter:
 
 @jax.tree_util.register_dataclass
 @dataclass(frozen=True, eq=False)
-class CompactQED:
+class KogutSusskind:
     r"""Kogut-Susskind Hamiltonian of staggered fermions of several species $\alpha$.
 
     $$
-    H=\frac{g^2}{2}\sum_lE_l^2+g_m\sum_p(1-\cos\theta_p)-t\sum_{x,e,\alpha}(\psi^\dagger_{x\alpha}e^{i\theta_{x,e}}\psi_{x+e,\alpha}+\mathrm{h.c.})
-    +\sum_{x\alpha}(m(-1)^x+\mu_\alpha)n_{x\alpha}.
+    H=\frac{g^2}{2}\sum_lE_l^2+g_m\sum_p\Big(1-\frac1N\mathrm{Re\,tr}\,U_p\Big)
+    -t\sum_{x,e,\alpha}(\psi^\dagger_{x\alpha}U_{x,e}\psi_{x+e,\alpha}+\mathrm{h.c.})+\sum_{x\alpha}(m(-1)^x+\mu_\alpha)n_{x\alpha}.
     $$
 
-    It is an operator for `gaussianx.operator.local` and `minimize`, for states of `GaugeMatter`.
+    The fermions have $N$ colors, 1 for compact QED and 2 for SU(2). $E_l^2$ is the squared charge or the
+    Casimir operator $j(j+1)$. This is an operator for `gaussianx.operator.local` and `minimize`, for states of `GaugeMatter`.
     """
 
     lattice: GaugeLattice = field(metadata={"static": True})
@@ -282,15 +362,16 @@ class CompactQED:
 
         `electric` is one number, `magnetic` has one entry per plaquette, `hopping` per link and `onsite` per site.
         """
-        moments = [m["G"] for m in state.moments(theta, theta)]
+        n, c = self.lattice.n_sites, self.lattice.group.colors
+        moments = [m["G"].reshape(n, c, n, c) for m in state.moments(theta, theta)]
         i, j = self.lattice.links.T
-        phase = jnp.exp(1j * theta)
-        onsite = self.mass * self.lattice.signs + self.mu[:, None]
+        U = self.lattice.group.matrix(theta)
+        density = jnp.stack([jnp.einsum("xaxa->x", G).real for G in moments])
         return {
             "electric": -self.g2 / 2 * state.laplacian(theta),
-            "magnetic": self.magnetic * (1 - jnp.cos(self.lattice.flux(theta))),
-            "hopping": -2 * self.t * sum((phase * G[i, j]).real for G in moments),
-            "onsite": jnp.sum(onsite * jnp.stack([jnp.diagonal(G).real for G in moments]), axis=0),
+            "magnetic": self.magnetic * (1 - self.lattice.plaquette_traces(theta).real),
+            "hopping": -2 * self.t * sum(jnp.sum(U * G[i, :, j, :], axis=(-2, -1)).real for G in moments),
+            "onsite": jnp.sum((self.mass * self.lattice.signs + self.mu[:, None]) * density, axis=0),
         }
 
     def local(self, state: Conditional, theta: Array) -> Array:

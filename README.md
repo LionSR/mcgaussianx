@@ -70,28 +70,30 @@ All blocks are accepted with the full weight. Step sizes are tuned in `warmup` a
 
 `mc.minimize` optimizes ground states and, with a temperature, free energies. `natural=True` follows imaginary time projected on the variational manifold.
 
-## U(1) gauge fields with fermions
+## U(1) and SU(2) gauge fields with fermions
 
-`mcgaussianx.gauge` has compact QED in two dimensions with staggered fermions of any number of species. The link angles are not truncated, and there is no sign problem at any filling.
+`mcgaussianx.gauge` has lattice gauge theory in two dimensions with staggered fermions of any number of species. The links are not truncated, and there is no sign problem at any filling.
 
 ```python
 import optax
-from mcgaussianx.gauge import CompactQED, GaugeLattice, GaugeMatter
+from mcgaussianx.gauge import GaugeLattice, GaugeMatter, KogutSusskind
 
 lattice = GaugeLattice((4, 4))
 odd = tuple(int(x) for x in np.flatnonzero(lattice.signs < 0))    # occupied at strong coupling
-H = CompactQED(lattice, g2=jnp.asarray(1.0), magnetic=jnp.asarray(1.0), t=jnp.asarray(1.0),
-               mass=jnp.asarray(0.0), mu=jnp.zeros(1))
+H = KogutSusskind(lattice, g2=jnp.asarray(1.0), magnetic=jnp.asarray(1.0), t=jnp.asarray(1.0),
+                  mass=jnp.asarray(0.0), mu=jnp.zeros(1))
 state = GaugeMatter(lattice, occupied=(odd,), degree=4).state()
 
 sampler = mc.Metropolis([mc.Block(mc.translate(period=2 * np.pi, single=True), repeat=4 * lattice.n_links)])
-theta = 2 * np.pi * jax.random.uniform(jax.random.key(1), (64, lattice.n_links))
+theta = lattice.random(jax.random.key(1), (64,))
 chains = sampler.warmup(state, sampler.init(jax.random.key(0), state, theta), 100)
 state, chains, history = mc.minimize(state, (H,), sampler, chains, optax.sgd(0.05), steps=100, draws=2,
                                      natural=True, shift=1e-2)
 ```
 
-The weight of the angles does not contain the fermions, so sweeps are cheap: move one link at a time and repeat often. Moves of all links at once lag behind the optimization, and the energy then diverges. `chunk` in `mc.minimize` bounds the memory on larger lattices.
+For SU(2) with two colors, use `GaugeLattice((4, 4), group=SU2())` and `mc.sphere(1.0)` in place of `mc.translate`. The links are then unit quaternions.
+
+The weight of the links does not contain the fermions, so sweeps are cheap: move one link at a time and repeat often. Moves of all links at once lag behind the optimization, and the energy then diverges. `chunk` in `mc.minimize` bounds the memory on larger lattices.
 
 The orbitals are a polynomial of the covariant hopping matrix applied to the strong-coupling state. Gauss's law therefore holds exactly, and no matrix is diagonalized. The states are close to those of [arXiv:2304.05916](https://arxiv.org/abs/2304.05916), with rotation angles that depend on the energy of a level instead of one parameter per pair of levels. `H.densities` returns the energy by terms.
 
@@ -124,7 +126,7 @@ The orbitals are a polynomial of the covariant hopping matrix applied to the str
 - Chains can be split over several GPUs by sharding the leading axis of `x0`. Use a mesh with `AxisType.Auto`. This was tried on two simulated CPU devices, not on real GPUs.
 - `NeuralGaussianPEPS` is experimental: optimizations from different seeds do not agree yet.
 - Two species of fermions that start from a Néel state miss its spin fluctuations. At strong coupling their energy is far above the exact one.
-- There is no SU(2) gauge model yet, only the move for its links.
+- The SU(2) code is checked on one link, one plaquette without fermions, and for gauge invariance. No SU(2) ground state with fermions has been compared with a reference.
 
 ## Development
 
