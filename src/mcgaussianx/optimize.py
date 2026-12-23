@@ -13,7 +13,7 @@ from typing import Any, NamedTuple
 import jax
 import jax.numpy as jnp
 import optax
-from gaussianx.operator.local import local_value, objective
+from gaussianx.operator.local import local_value
 from gaussianx.vqs.conditional import Amplitude
 from jax import Array
 from jax.flatten_util import ravel_pytree
@@ -138,7 +138,37 @@ def natural_gradient(
     return Gradient(unravel(velocity), energy.real, variance)
 
 
-@partial(jax.jit, static_argnames=("sampler", "optimizer", "steps", "draws", "thin", "natural"))
+def _energy_gradient(state: Any, operators: tuple, x: Any, T: Array, chunk: int | None) -> tuple[Array, Any]:
+    """Local values, and the gradient of E - TS from equally weighted samples, `chunk` of them at a time.
+
+    The result is that of `gaussianx.operator.local.objective` for any `chunk`.
+    """
+    n = len(jax.tree.leaves(x)[0])
+    chunk = n if chunk is None else chunk
+    if n % chunk:
+        raise ValueError(f"`chunk` = {chunk} must divide the number of samples, {n}.")
+
+    def total(state, z):
+        values = local_value(operators, state, z)
+        log_p = jax.vmap(state.log_probability)(z)
+        weighted = values.real + jax.lax.stop_gradient(values.real) * log_p
+        return (jnp.sum(weighted) / n, jnp.sum(log_p) / n), values
+
+    def add(sums, z):
+        _, pull, values = jax.vjp(lambda s: total(s, z), state, has_aux=True)
+        one, zero = jnp.ones((), values.real.dtype), jnp.zeros((), values.real.dtype)
+        return jax.tree.map(jnp.add, sums, (pull((one, zero))[0], pull((zero, one))[0])), values
+
+    empty = jax.tree.map(jnp.zeros_like, state)
+    batches = jax.tree.map(lambda v: v.reshape(n // chunk, chunk, *v.shape[1:]), x)
+    (first, score), values = jax.lax.scan(add, (empty, empty), batches)
+    values = values.ravel()
+    entropy = jax.grad(lambda s: s.entropy())(state)
+    mean = jnp.mean(values.real)
+    return values, jax.tree.map(lambda a, b, s: a - mean * b - T * s, first, score, entropy)
+
+
+@partial(jax.jit, static_argnames=("sampler", "optimizer", "steps", "draws", "thin", "natural", "chunk"))
 def minimize(
     state: Any,
     operators: tuple,
@@ -153,6 +183,7 @@ def minimize(
     natural: bool = False,
     shift: float | Array = 1e-3,
     clip: float | None = None,
+    chunk: int | None = None,
 ) -> tuple[Any, Chains, History]:
     r"""Minimize the energy, or $E-TS$, over all arrays of `state`, in one compiled loop.
 
@@ -161,7 +192,8 @@ def minimize(
     With `natural=True` the gradient of an `Amplitude` is replaced by the direction of imaginary time,
     regularized by `shift`, so that `optax.sgd(tau)` makes steps of length `tau`. The entropy of an
     `Amplitude` is zero, and `T` has no effect on it. `clip` limits its local energies as in
-    `natural_gradient`. The value recorded for a step was also used for its update; evaluate the final
+    `natural_gradient`. `chunk` samples are differentiated together, which bounds the memory for states that
+    are not an `Amplitude`; it must divide the number of samples. The value recorded for a step was also used for its update; evaluate the final
     state on new samples.
 
     Returns
@@ -185,7 +217,10 @@ def minimize(
         state, chains, memory = carry
         chains, x = sampler.run(state, chains, draws, thin=thin)
         x = flatten(x)
-        local = local_value(operators, state, x)
+        if pure:
+            local = local_value(operators, state, x)
+        else:
+            local, gradient = _energy_gradient(state, operators, x, T, chunk)
         value, variance = jnp.mean(local.real), jnp.var(local)
         if natural:
             g = natural_gradient(state.log_psi, state.params, x, local, shift=shift, clip=clip)
@@ -197,7 +232,7 @@ def minimize(
                 deviation = deviation - jnp.mean(deviation)
             gradient = jax.grad(covariance)(state, x, deviation)
         else:
-            value, gradient = jax.value_and_grad(objective)(state, operators, x, T)
+            value = value - T * state.entropy()
         # For complex arrays the direction of steepest ascent is the conjugate of what JAX returns.
         gradient = jax.tree.map(jnp.conj, gradient)
         update, memory = optimizer.update(gradient, memory, state)

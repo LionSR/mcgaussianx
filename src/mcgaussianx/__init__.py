@@ -5,6 +5,7 @@
 - `ClassicalField`, `LocalSweep`: fermions coupled to a classical field, traced exactly.
 - `minimize`, `natural_gradient`, `imaginary_time_step`: optimization of variational states.
 - `estimate`, `jackknife`: means with errors that account for autocorrelation.
+- `mcgaussianx.gauge`: compact QED with dynamical fermions in two dimensions.
 - `mcgaussianx.models`: wavefunctions built on Gaussian states, among them neural ones.
 - `mcgaussianx.netket`: samplers, operators and drivers for NetKet (optional).
 
