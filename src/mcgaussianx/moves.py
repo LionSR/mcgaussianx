@@ -18,7 +18,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
-__all__ = ["Move", "exchange", "flip", "hamiltonian", "independent", "shift", "sphere", "translate"]
+__all__ = ["Move", "exchange", "flip", "hamiltonian", "independent", "reflect", "shift", "sphere", "translate"]
 
 
 @dataclass(frozen=True, eq=False)
@@ -104,6 +104,22 @@ def shift(directions: Array, scale: float | None = None, *, period: float | None
     if scale is None:
         return Move(propose)
     return Move(propose, scale, 0.44, float("inf") if period is None else period)
+
+
+def reflect(sets: Array) -> Move:
+    """Change the sign of all entries in a set, for each row of `sets` with probability one half.
+
+    The rows are masks over the first axes of the field. Examples are the spins of a cluster, and the links of a
+    line around the torus in a gauge theory with the center element -1, which local moves do not connect.
+    """
+    rows = np.asarray(sets, bool).astype(int)
+
+    def propose(key, x, scale, log_density):
+        chosen = jax.random.bernoulli(key, shape=(len(rows),))
+        odd = jnp.tensordot(chosen, rows, 1) % 2 == 1  # entries in an odd number of chosen sets
+        return jnp.where(jnp.expand_dims(odd, tuple(range(odd.ndim, x.ndim))), -x, x), 0.0
+
+    return Move(propose)
 
 
 def sphere(scale: float = 0.5) -> Move:

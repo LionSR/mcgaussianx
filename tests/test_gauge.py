@@ -190,6 +190,20 @@ def test_moves_between_flux_sectors():
         ratio = lattice.line_traces(links + 0.7 * cut) / lattice.line_traces(links)
         np.testing.assert_allclose(ratio, np.where(np.arange(2) == k, np.exp(0.7j), 1), atol=1e-12)
 
+    # The center of SU(2) does the same with signs, and every combination of the two lines is reached.
+    quaternions = GaugeLattice((4, 6), group=SU2())
+    links = quaternions.random(jax.random.key(1))
+    draws = jax.vmap(lambda k: mc.reflect(quaternions.cuts).propose(k, links, 1.0, None)[0])(
+        jax.random.split(jax.random.key(2), 64)
+    )
+    np.testing.assert_allclose(
+        jax.vmap(quaternions.plaquette_traces)(draws),
+        jnp.tile(quaternions.plaquette_traces(links), (64, 1)),
+        atol=1e-12,
+    )
+    ratio = jax.vmap(quaternions.line_traces)(draws) / quaternions.line_traces(links)
+    assert {tuple(r) for r in np.round(np.asarray(ratio)).astype(int)} == {(1, 1), (1, -1), (-1, 1), (-1, -1)}
+
     # Neither a jump nor a common angle changes a weight that depends on the total flux and the lines only through their period.
     state = GaugeMatter(lattice, ((1,),), degree=0).state(flux=2.0)
     moves = mc.translate(period=2 * np.pi, single=True), mc.shift(lattice.flux_quanta, period=2 * np.pi)

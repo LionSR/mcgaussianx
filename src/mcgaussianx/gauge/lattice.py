@@ -95,17 +95,15 @@ class GaugeLattice:
         lines = [self.group.trace(reduce(self.group.multiply, [theta[k] for k in line])) for line in self._tables[2]]
         return jnp.stack(lines) if lines else jnp.zeros(0, theta.dtype)
 
-    def _require_angles(self) -> None:
-        if not self.periodic or self.group != U1():
-            raise ValueError("Cuts and flux quanta are angles on the links of a periodic U(1) lattice.")
-
     @cached_property
     def cuts(self) -> np.ndarray:
         """Two sets of links, as rows of zeros and ones, that close around the torus.
 
-        A common angle on all links of a cut changes one of the `line_traces` and no plaquette.
+        A common element of the center of the group on all links of a cut, an angle for U(1) and -1 for SU(2),
+        changes one of the `line_traces` and no plaquette.
         """
-        self._require_angles()
+        if not self.periodic:
+            raise ValueError("Cuts need a periodic lattice.")
         x = np.stack(np.unravel_index(self.links[:, 0], self.shape))
         axis = np.repeat((0, 1), self.n_sites)
         return np.stack([(axis == a) & (x[a] == 0) for a in (0, 1)]).astype(float)
@@ -117,7 +115,8 @@ class GaugeLattice:
         The row of the plaquette $p$ raises every flux by $2\pi/N$ and lowers that of $p$ by $2\pi$. The
         fluxes then change by little, but no sequence of small moves leads there (arXiv:2304.05916, App. D).
         """
-        self._require_angles()
+        if not self.periodic or self.group != U1():
+            raise ValueError("Flux quanta are angles on the links of a periodic U(1) lattice.")
         n = len(self.plaquettes)
         curl = np.zeros((n, self.n_links))
         np.add.at(curl, (np.arange(n)[:, None], self.plaquettes), [1.0, 1.0, -1.0, -1.0])

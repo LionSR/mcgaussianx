@@ -95,7 +95,7 @@ state, chains, history = mc.minimize(state, (H,), sampler, chains, optax.sgd(0.0
                                      natural=True, shift=1e-2)
 ```
 
-For SU(2) with two colors, use `GaugeLattice((4, 4), group=SU2())` and one block of `mc.sphere(1.0)` as the sampler. The links are then unit quaternions.
+For SU(2) with two colors, use `GaugeLattice((4, 4), group=SU2())`. The links are then unit quaternions, and the sampler has one block of `mc.sphere(1.0)` and one of `mc.reflect(lattice.cuts)`, which changes the sign of closed lines around the torus.
 
 The weight of the links does not contain the fermions, so sweeps are cheap: move one link at a time and repeat often. Moves of all links at once lag behind the optimization, and the energy then diverges. `chunk` in `mc.minimize` bounds the memory on larger lattices.
 
@@ -132,7 +132,8 @@ The orbitals are a polynomial of the covariant hopping matrix applied to the str
 - Chains can be split over several GPUs by sharding the leading axis of `x0`. Use a mesh with `AxisType.Auto`. This was tried on two simulated CPU devices, not on real GPUs.
 - `NeuralGaussianPEPS` is experimental: optimizations from different seeds do not agree yet.
 - Two species of fermions that start from a Néel state miss its spin fluctuations. At strong coupling their energy is far above the exact one.
-- The SU(2) code is checked on one link, one plaquette without fermions, for gauge invariance, and on the 4×4 lattice against second-order perturbation theory at strong coupling. At intermediate coupling there is no exact reference with fermions.
+- The SU(2) code is checked on one link, one plaquette without fermions, for gauge invariance, and against second-order perturbation theory at strong coupling. At intermediate coupling there is no exact reference with fermions, and the total energies of a published calculation differ from ours ([`benchmarks/su2_matter`](benchmarks/su2_matter/)).
+- `Smearing` networks can create a second maximum of the weight of the links that continued chains never visit. Start new chains at random configurations before trusting an energy, and compare R-hat. At weak coupling for SU(2) this test still fails.
 
 ## Development
 
