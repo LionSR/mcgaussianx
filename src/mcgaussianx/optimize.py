@@ -13,8 +13,8 @@ from typing import Any, NamedTuple
 import jax
 import jax.numpy as jnp
 import optax
-from gaussianx.operator.local import local_value
-from gaussianx.vqs.conditional import Amplitude, Conditional
+from gaussianx.operator.local import energy_gradient, local_value
+from gaussianx.vqs.conditional import Amplitude, Conditional, pure_metric
 from jax import Array
 from jax.flatten_util import ravel_pytree
 
@@ -138,69 +138,6 @@ def natural_gradient(
     return Gradient(unravel(velocity), energy.real, variance)
 
 
-def _energy_gradient(state: Any, operators: tuple, x: Any, T: Array, chunk: int | None) -> tuple[Array, Any]:
-    """Local values, and the gradient of E - TS from equally weighted samples, `chunk` of them at a time.
-
-    The result is that of `gaussianx.operator.local.objective` for any `chunk`.
-    """
-    n = len(jax.tree.leaves(x)[0])
-    chunk = n if chunk is None else chunk
-    if n % chunk:
-        raise ValueError(f"`chunk` = {chunk} must divide the number of samples, {n}.")
-
-    def total(state, z):
-        values = local_value(operators, state, z)
-        log_p = jax.vmap(state.log_probability)(z).astype(values.real.dtype)
-        weighted = values.real + jax.lax.stop_gradient(values.real) * log_p
-        return (jnp.sum(weighted) / n, jnp.sum(log_p) / n), values
-
-    def add(sums, z):
-        _, pull, values = jax.vjp(lambda s: total(s, z), state, has_aux=True)
-        one, zero = jnp.ones((), values.real.dtype), jnp.zeros((), values.real.dtype)
-        return jax.tree.map(jnp.add, sums, (pull((one, zero))[0], pull((zero, one))[0])), values
-
-    empty = jax.tree.map(jnp.zeros_like, state)
-    batches = jax.tree.map(lambda v: v.reshape(n // chunk, chunk, *v.shape[1:]), x)
-    (first, score), values = jax.lax.scan(add, (empty, empty), batches)
-    values = values.ravel()
-    entropy = jax.grad(lambda s: s.entropy())(state)
-    mean = jnp.mean(values.real)
-    return values, jax.tree.map(lambda a, b, s: a - mean * b - T * s, first, score, entropy)
-
-
-def _metric(state: Conditional, x: Any, chunk: int | None) -> Array:
-    r"""$\mathrm{Re}\langle\partial_a\Psi|(1-|\Psi\rangle\langle\Psi|)|\partial_b\Psi\rangle$ of a pure `Conditional` in all its real parameters.
-
-    It is the covariance of the logarithmic derivatives, as for an amplitude, plus the mean metric of
-    the traced target at fixed configuration.
-    """
-    flat, unravel = ravel_pytree(state)
-    inner, unravel_inner = ravel_pytree(state.params)
-
-    def parts(value):
-        return jnp.stack((value.real, value.imag * jnp.ones(())))
-
-    def ket(moved, z):
-        """Logarithm of the amplitude of `moved` at `z`, projected on the target of `state`."""
-        overlap = state.target.log_overlap(state.map(moved.params, z), state.map(state.params, z))
-        return moved.control.log_psi(moved.control.params, z) + overlap
-
-    def sample(z):
-        score = jax.jacrev(lambda q: parts(ket(unravel(q), z)))(flat)
-        overlap = lambda p, q: state.target.log_overlap(state.map(unravel_inner(p), z), state.map(unravel_inner(q), z))
-        mixed = jax.jacfwd(jax.jacrev(lambda p, q: overlap(p, q).real), 1)(inner, inner)
-        return score, mixed
-
-    score, mixed = jax.lax.map(sample, x, batch_size=len(jax.tree.leaves(x)[0]) if chunk is None else chunk)
-    n = len(score)
-    score = (score - jnp.mean(score, axis=0)).reshape(-1, len(flat))
-    metric = score.T @ score / n
-    zeros = jax.tree.map(jnp.zeros_like, state)
-    marked = copy.replace(zeros, params=jax.tree.map(jnp.ones_like, state.params))
-    where = jnp.flatnonzero(ravel_pytree(marked)[0], size=len(inner))
-    return metric.at[where[:, None], where].add(jnp.mean(mixed, axis=0))
-
-
 @partial(jax.jit, static_argnames=("sampler", "optimizer", "steps", "draws", "thin", "natural", "chunk"))
 def minimize(
     state: Any,
@@ -237,17 +174,10 @@ def minimize(
     pure = isinstance(state, Amplitude)
     if clip is not None and not pure:
         raise TypeError("`clip` needs a pure state given by its amplitude.")
-    if natural and not pure:
-        if (
-            not isinstance(state, Conditional)
-            or not isinstance(state.control, Amplitude)
-            or jax.tree.leaves(state.target)
-        ):
-            raise TypeError(
-                "`natural` needs a pure state: an Amplitude, or a Conditional of an Amplitude and a pure target."
-            )
-        if any(jnp.iscomplexobj(v) for v in jax.tree.leaves(state)):
-            raise TypeError("`natural` needs real parameters; store real and imaginary parts separately.")
+    if natural and not isinstance(state, Amplitude | Conditional):
+        raise TypeError(
+            "`natural` needs a pure state: an Amplitude, or a Conditional of an Amplitude and a pure target."
+        )
 
     def covariance(state, x, deviation):
         """Its gradient is that of the energy, and has no noise in an eigenstate."""
@@ -264,10 +194,10 @@ def minimize(
         if pure:
             local = local_value(operators, state, x)
         else:
-            local, gradient = _energy_gradient(state, operators, x, T, chunk)
+            local, gradient = energy_gradient(state, operators, x, T, chunk)
         value, variance = jnp.mean(local.real), jnp.var(local)
         if natural and not pure:
-            metric = _metric(state, x, chunk)
+            metric = pure_metric(state, x, chunk)
             force, unravel = ravel_pytree(gradient)
             regular = metric + shift * jnp.trace(metric) / len(force) * jnp.eye(len(force), dtype=force.dtype)
             # The gradient of the energy is twice the overlap of the tangent vectors with H.
