@@ -2,6 +2,8 @@
 
 | Directory | Paper | State |
 |---|---|---|
+| [`compact_qed`](compact_qed/) | Bender, Emonts & Cirac, [arXiv:2304.05916](https://arxiv.org/abs/2304.05916) | 8×8 with and without two species of fermions; the coupling of the flux figure is inferred, sectors of finite density are open |
+| [`su2_matter`](su2_matter/) | [arXiv:2607.26131](https://arxiv.org/abs/2607.26131) | up to 8×8; single terms agree with the released data for g² ≤ 2.8 on 8×8, total energies and strong coupling disagree for an unknown reason |
 | [`falicov_kimball`](falicov_kimball/) | Antipov, Javanmard, Ribeiro & Kirchner, [arXiv:1605.01390](https://arxiv.org/abs/1605.01390) | check of `LocalSweep`: crossings of two lattices within 2% of the published T_c |
 | [`neural_backflow`](neural_backflow/) | Luo & Clark, [arXiv:1807.10770](https://arxiv.org/abs/1807.10770) | 4×4 Hubbard model at three fillings |
 | [`neural_thermofield`](neural_thermofield/) | Nys & Carrasquilla, [arXiv:2512.04663](https://arxiv.org/abs/2512.04663) | cooling of the doped 4×4 Hubbard model |
@@ -12,6 +14,5 @@
 | Paper | First target | Missing |
 |---|---|---|
 | Xie, Zhang & Wang, [arXiv:2105.08644](https://arxiv.org/abs/2105.08644) | three electrons in a quantum dot at β = 10, table of the appendix | a flow that commutes with permutations |
-| Bender, Emonts & Cirac, [arXiv:2304.05916](https://arxiv.org/abs/2304.05916) | compact QED in two dimensions coupled to fermions | the state exists in `mcgaussianx.gauge`; the runs |
 | Bleiziffer, Wang & Shi, [arXiv:2612.03288](https://arxiv.org/abs/2612.03288) | 21 polar molecules, Fig. 1 | Pfaffians of orbitals in continuous space |
 | Gao & Günnemann, [arXiv:2405.14762](https://arxiv.org/abs/2405.14762) | second-row atoms, Fig. 3 | the same |
