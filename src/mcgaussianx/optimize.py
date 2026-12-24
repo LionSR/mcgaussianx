@@ -13,12 +13,12 @@ from typing import Any, NamedTuple
 import jax
 import jax.numpy as jnp
 import optax
-from gaussianx.operator.local import energy_gradient, local_value
+from gaussianx.operator.local import energy_gradient
 from gaussianx.vqs.conditional import Amplitude, Conditional, pure_metric
 from jax import Array
 from jax.flatten_util import ravel_pytree
 
-from .sampling import Chains
+from .sampling import Chains, observed
 
 __all__ = [
     "FlowEstimate",
@@ -100,7 +100,8 @@ def natural_gradient(
     guess
         Expected solution. The samples determine only its correction (SPRING, arXiv:2401.10190).
     clip
-        Largest deviation of a local energy in standard deviations, for the direction only.
+        Largest deviation of a local energy in standard deviations, for the direction only. It also weakens the force
+        that removes weight from a rare region of high energy. Leave it out if the runs are stable without it.
     chunk
         Number of samples differentiated together.
     """
@@ -162,8 +163,9 @@ def minimize(
     With `natural=True` the gradient of a pure state is replaced by the direction of imaginary time,
     regularized by `shift`, so that `optax.sgd(tau)` makes steps of length `tau`. A pure state is an
     `Amplitude`, or a `Conditional` of an `Amplitude` and a pure target; its entropy is zero, and `T`
-    has no effect on it. `clip` limits the local energies of an `Amplitude` as in `natural_gradient`. `chunk` samples are differentiated together, which bounds the memory for states that
-    are not an `Amplitude`; it must divide the number of samples. The value recorded for a step was also used for its update; evaluate the final
+    has no effect on it. `clip` limits the local energies of an `Amplitude` as in `natural_gradient`. `chunk` samples are
+    evaluated and differentiated together, which bounds the memory; for a state that is not an `Amplitude` it must
+    divide the number of samples. The value recorded for a step was also used for its update; evaluate the final
     state on new samples.
 
     Returns
@@ -181,7 +183,7 @@ def minimize(
 
     def covariance(state, x, deviation):
         """Its gradient is that of the energy, and has no noise in an eigenstate."""
-        logs = jax.vmap(state.log_psi, (None, 0))(state.params, x)
+        logs = observed(jax.checkpoint(lambda s, z: s.log_psi(s.params, z)), state, x, chunk)
         return 2 * jnp.mean((deviation.conj() * logs).real)
 
     def flatten(x):
@@ -192,7 +194,7 @@ def minimize(
         chains, x = sampler.run(state, chains, draws, thin=thin)
         x = flatten(x)
         if pure:
-            local = local_value(operators, state, x)
+            local = observed(lambda s, z: sum(op.local(s, z) for op in operators), state, x, chunk)
         else:
             local, gradient = energy_gradient(state, operators, x, T, chunk)
         value, variance = jnp.mean(local.real), jnp.var(local)
@@ -203,7 +205,7 @@ def minimize(
             # The gradient of the energy is twice the overlap of the tangent vectors with H.
             gradient = unravel(jax.scipy.linalg.solve(regular, force / 2, assume_a="pos"))
         elif natural:
-            g = natural_gradient(state.log_psi, state.params, x, local, shift=shift, clip=clip)
+            g = natural_gradient(state.log_psi, state.params, x, local, shift=shift, clip=clip, chunk=chunk or 1024)
             gradient = copy.replace(state, params=jax.tree.map(jnp.negative, g.direction))
         elif pure:
             deviation = local - jnp.mean(local)

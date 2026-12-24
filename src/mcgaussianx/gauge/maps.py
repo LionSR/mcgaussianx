@@ -43,7 +43,20 @@ class Identity:
         return links
 
 
-def _convolve(kernel: Array, image: Array) -> Array:
+def check_network(name: str, lattice: GaugeLattice, kernel: int) -> None:
+    """Refuse a lattice on which a convolution with a square `kernel` is not defined."""
+    if not lattice.periodic:
+        raise ValueError(f"{name} needs a periodic lattice.")
+    if kernel % 2 == 0 or kernel // 2 > min(lattice.shape):
+        raise ValueError("The kernel must have odd size and fit on the lattice.")
+
+
+def real_parts(lattice: GaugeLattice, traces: Array) -> tuple[Array, ...]:
+    """The parts of the traces of loops that do not vanish for the group of `lattice`."""
+    return (traces.real, traces.imag) if lattice.group.complex_traces else (traces,)
+
+
+def convolve(kernel: Array, image: Array) -> Array:
     """Periodic convolution of `image[channel, x, y]`."""
     pad = kernel.shape[-1] // 2
     image = jnp.pad(image, ((0, 0), (pad, pad), (pad, pad)), mode="wrap")
@@ -66,10 +79,7 @@ class Smearing:
 
     def init(self, key: Array, lattice: GaugeLattice) -> list[dict]:
         """Random hidden layers and zero output, so that the map starts as the identity."""
-        if not lattice.periodic:
-            raise ValueError("Smearing needs a periodic lattice.")
-        if self.kernel % 2 == 0 or self.kernel // 2 > min(lattice.shape):
-            raise ValueError("The kernel must have odd size and fit on the lattice.")
+        check_network("Smearing", lattice, self.kernel)
         inputs = 1 + lattice.group.complex_traces
         shape = (self.width, inputs, self.kernel, self.kernel)
         scale = 1 / np.sqrt(inputs * self.kernel**2)
@@ -93,10 +103,9 @@ class Smearing:
         G, shape = lattice.group, lattice.shape
         loops = lattice.loops(links)
         traces = G.trace(loops)
-        parts = (traces.real, traces.imag) if G.complex_traces else (traces,)
-        hidden = _convolve(params["hidden"], jnp.stack(parts).reshape(-1, *shape))
+        hidden = convolve(params["hidden"], jnp.stack(real_parts(lattice, traces)).reshape(-1, *shape))
         hidden = jnp.tanh(hidden + params["bias"][:, None, None])
-        c = _convolve(params["out"], hidden) + params["constant"][:, None, None]
+        c = convolve(params["out"], hidden) + params["constant"][:, None, None]
 
         grid = links.reshape(2, *shape, *G.link_shape)
         P = loops.reshape(*shape, *G.link_shape)
