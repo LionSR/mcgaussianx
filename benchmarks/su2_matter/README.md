@@ -1,4 +1,4 @@
-# SU(2) gauge theory with staggered fermions
+# SU(2) and SU(3) gauge theory with staggered fermions
 
 Variational Monte Carlo for SU(2) links and one species of staggered fermions with two colors, after [arXiv:2607.26131](https://arxiv.org/abs/2607.26131), on the line $\lambda=4/g^2$ with $t=1$, $m=0.5$.
 
@@ -53,6 +53,8 @@ Energies per site for $g^2=20$ on 4×4, without the constant $\lambda$:
 The column "second order" is $-m-t^2/(3g^2/8+2m)$ from the Hamiltonian above. We checked the shift of one link by a separate exact diagonalization, which is not part of this folder. It is half of the published formula when $m\ll g^2$: the state $U_{ab}|0\rangle$ has norm $1/\sqrt2$, and Appendix C of the paper treats it as normalized.
 
 The energies of the algorithm in Table I are 5 to 7 standard errors below ours. They agree within 1.2 standard errors with $-m-t^2/(3g^2/32+2m)$, in which the electric energy of a link is four times smaller. This may be a hint to the origin of both disagreements. The next section tests such a factor against the released data of Figs. 6 and 9. The points of Table I were not computed again with it.
+
+Spriggs et al. ([arXiv:2612.19469](https://arxiv.org/abs/2612.19469)) study the same Hamiltonian with an independent code and also find an error in the published formula. Their energies on 4×4 in Table 2, −1.02651(123), −1.00525(154), −1.00141(232) and −0.52878(120) in the order of the rows above, agree with ours within one standard error. This supports our values and not those of Table I.
 
 ## Test: a quarter of the electric energy of the fermions
 
@@ -140,6 +142,22 @@ There is no exact value on 4×4:
 - Several values in one cell are different random seeds. At $g^2=1.155$, three times as many steps with the backflow alone give 1.2124(3).
 - The released energy at $g^2=2.828$, 0.387, is still 0.023 below the best state. The disagreement above remains.
 
+## SU(3)
+
+With `--colors 3` the links are SU(3) matrices and every site holds up to three fermions. The center of SU(3) has no element −1, so the staggered signs stay in the hopping. `--baryons` adds baryons to half filling, each with one fermion of every color.
+
+The determinant of one staggered species in given links in imaginary time is never negative for SU(2), at any real chemical potential: the hopping matrix commutes with $\sigma_2K$, whose square is −1. For SU(3) it is complex, also at half filling with $m\neq0$. Here the fermions are part of a wavefunction, and its weight is positive for every group and filling.
+
+Exact energies per site on 2×2 with the constant $\lambda$, where the largest sum of $p+q$ over the links is 6 at half filling and 8 with one baryon:
+
+| $g^2$ | half filling | one baryon added |
+|---|---|---|
+| 2 | 0.6702 | 1.2816 |
+| 4 | −0.13139 | 0.42141 |
+| 8 | −0.48067 | 0.00713 |
+
+At $g^2=4$ and 8 a change of the limits moves them by at most 0.00001. At $g^2=2$ the value with one baryon still falls by 0.0012 when the limit rises from 6 to 8, and half filling with the limit 6 has 1.4% of its weight there. `exact_su3.csv` has all values. Variational results are not included yet.
+
 ## Commands
 
 ```sh
@@ -148,8 +166,9 @@ python su2_matter.py run --g2 2.828427 --L 4 --maps
 python su2_matter.py run --g2 2.828427 --L 8 --fermion-electric 0.25    # the test, no Hamiltonian
 python su2_matter.py run --g2 2.828427 --L 4 --maps --backflow    # about 17 minutes
 python su2_matter.py collect data
-python exact.py --twice-jmax 2 --g2 2.828427       # j <= 1, seconds on a CPU
-python exact.py --twice-jmax 5 --flux 16 --g2 2    # 40 minutes and 123 GB with an earlier version that stored the whole matrix
+python exact.py --largest 2 --g2 2.828427          # j <= 1, seconds on a CPU
+python exact.py --colors 3 --largest 2 --flux 6 --g2 4 --fermions 9    # SU(3) with one baryon added
+python exact.py --largest 5 --flux 16 --g2 2       # 40 minutes and 123 GB with an earlier version that stored the whole matrix
 ```
 
 Every stage of the optimization and the final sampling start new chains, half of them at random configurations. One random seed per point, except where noted.

@@ -1,13 +1,13 @@
-r"""SU(2) gauge theory with one species of staggered fermions, arXiv:2607.26131, on the line lambda = 4/g^2.
+r"""SU(2) or SU(3) gauge theory with one species of staggered fermions on the line lambda = 4/g^2, for SU(2) as in arXiv:2607.26131.
 
-The Hamiltonian of the paper has the hopping amplitude t/2 and the magnetic energy lambda sum (1 - cos B_p). Its
-staggered signs multiply to -1 around every plaquette. Here they are part of the links, which leaves a hopping
-matrix without signs and turns cos B_p into -cos B_p. The printed values follow the convention of the paper.
+The Hamiltonian of the paper has the hopping amplitude t/2 with staggered signs and the magnetic energy
+lambda sum (1 - cos B_p), where cos B_p is the real part of the trace of a plaquette divided by the number of colors.
 Energies are per site.
 
     python su2_matter.py run --g2 2.828427 --L 8      # about two minutes on an A100
     python su2_matter.py run --g2 2.828427 --L 2 --backflow    # fermions sampled, not in the paper
     python su2_matter.py run --g2 2.828427 --L 8 --maps --backflow --smaller 4 --single
+    python su2_matter.py run --g2 4 --L 4 --colors 3 --maps --backflow --single --baryons 1
     python su2_matter.py collect data
 """
 
@@ -27,7 +27,16 @@ from gaussianx import experiment as ex
 from gaussianx.vqs.conditional import Amplitude
 
 import mcgaussianx as mc
-from mcgaussianx.gauge import SU2, GaugeBackflow, GaugeLattice, GaugeMatter, KogutSusskind, Smearing
+from mcgaussianx.gauge import (
+    SU2,
+    SU3,
+    GaugeBackflow,
+    GaugeLattice,
+    GaugeMatter,
+    KogutSusskind,
+    Smearing,
+    link_moves,
+)
 
 HERE = Path(__file__).parent
 
@@ -54,24 +63,6 @@ class ScaledElectric(KogutSusskind):
         return terms | {"electric": terms["electric"] - (1 - self.weight) * fermions}
 
 
-def grow(params, small, large):
-    """The parameters of a state of the matter `small` on the larger lattice of `large`.
-
-    Only the coupling of two plaquettes depends on the size. It keeps its values up to half of the small lattice, where
-    two displacements were one and share it. The lines around the torus are other loops there and start at zero.
-    """
-    L, half = large.lattice.shape[0], small.lattice.shape[0] // 2
-    loops = {}
-    for part, p in params["control"]["loops"].items():
-        pair = np.zeros(large.lattice.n_sites)
-        for d in np.ndindex(2 * half + 1, 2 * half + 1):
-            d = np.array(d) - half
-            old, new = (m._pairs[0, np.ravel_multi_index(d % m.lattice.shape, m.lattice.shape)] for m in (small, large))
-            pair[new] = p["pair"][old] / 2 ** np.sum((abs(d) == half) & (2 * half < L))
-        loops[part] = p | {"pair": jnp.asarray(pair), "line": jnp.zeros_like(p["line"])}
-    return params | {"control": params["control"] | {"loops": loops}}
-
-
 def sample_fermions(args, lattice, H, traced, links, start=None):
     """Let the orbitals of the optimized state depend on the occupations, and minimize again with both sampled.
 
@@ -81,19 +72,13 @@ def sample_fermions(args, lattice, H, traced, links, start=None):
     joint = GaugeBackflow(traced.matter, width=args.width).state(traced, jax.random.key(args.seed))
     if start is not None:
         joint = copy.replace(joint, params=start)
-    terms, modes = H.sampled(), 2 * lattice.n_sites
-    sites = np.unique(np.sort(lattice.links, axis=1), axis=0)
-    colors = np.array([(a, b) for a in (0, 1) for b in (0, 1)])
-    pairs = (2 * sites[:, None] + colors).reshape(-1, 2)
-    same = 2 * np.arange(lattice.n_sites)[:, None] + np.array([0, 1])
-    hops = mc.Block(mc.exchange(np.concatenate((pairs, same))), "fermion", repeat=2 * modes)
-    moves = [
-        mc.Block(mc.sphere(0.5), "link", repeat=2 * lattice.n_links),
-        mc.Block(mc.reflect(lattice.cuts), "link"),
-    ]
-    sampler = mc.Metropolis([*moves, hops])
-    odd = np.repeat(lattice.signs < 0, 2).astype(int)
-    x = {"link": links, "fermion": jnp.tile(jnp.asarray(odd), (len(links), 1))}
+    colors = lattice.group.colors
+    terms, modes = H.sampled(), colors * lattice.n_sites
+    hops = mc.Block(mc.exchange(lattice.exchanges()), "fermion", repeat=2 * modes)
+    local, center = link_moves(lattice)
+    sampler = mc.Metropolis([mc.Block(local, "link", repeat=2 * lattice.n_links), mc.Block(center, "link"), hops])
+    full = np.repeat(np.isin(np.arange(lattice.n_sites), traced.matter.occupied[0]), colors).astype(int)
+    x = {"link": links, "fermion": jnp.tile(jnp.asarray(full), (len(links), 1))}
     chains = sampler.warmup(joint, sampler.init(jax.random.key(args.seed), joint, x), args.warmup)
     history = []
     for step, shift in ((0.02, 1e-2), (0.02, 1e-3), (0.005, 1e-3)):
@@ -117,9 +102,9 @@ def sample_fermions(args, lattice, H, traced, links, start=None):
     def observe(state, c):
         total = sum(term.local(state, c) for term in terms)
         return {
-            "energy": total.real / lattice.n_sites - 2 * H.magnetic,
+            "energy": total.real / lattice.n_sites,
             "imaginary": total.imag / lattice.n_sites,
-            "cos": -jnp.mean(lattice.plaquette_traces(c["link"])),
+            "cos": jnp.mean(lattice.plaquette_traces(c["link"]).real),
         }
 
     return joint, sampler, x, history, observe
@@ -127,33 +112,36 @@ def sample_fermions(args, lattice, H, traced, links, start=None):
 
 def problem(args):
     """The lattice, the Hamiltonian and the first state."""
-    lattice, magnetic = GaugeLattice((args.L, args.L), group=SU2()), 4 / args.g2
-    odd = tuple(int(x) for x in np.flatnonzero(lattice.signs < 0))
-    H = KogutSusskind(lattice, *(jnp.asarray(v) for v in (args.g2, -magnetic, args.t / 2, args.mass)), jnp.zeros(1))
+    lattice = GaugeLattice((args.L, args.L), group={2: SU2, 3: SU3}[args.colors](), staggered=True)
+    magnetic = getattr(args, "lam", 4 / args.g2)  # `phase_diagram.py` sets it independently
+    odd = np.flatnonzero(lattice.signs < 0)
+    # Every baryon fills another site, and these are as far apart as possible.
+    even = np.flatnonzero(lattice.signs > 0)
+    added = [even[k * len(even) // max(args.baryons, 1)] for k in range(args.baryons)]
+    occupied = tuple(sorted(int(x) for x in (*odd, *added)))
+    H = KogutSusskind(lattice, *(jnp.asarray(v) for v in (args.g2, magnetic, args.t / 2, args.mass)), jnp.zeros(1))
     if args.fermion_electric != 1:
         fields = (lattice, H.g2, H.magnetic, H.t, H.mass, H.mu)
         H = ScaledElectric(*fields, jnp.asarray(args.fermion_electric))
     maps = {"backflow": Smearing(1, 4), "dressing": Smearing(1, 4)} if args.maps else {}
-    state = GaugeMatter(lattice, (odd,), args.degree, **maps).state(
-        hopping=args.t, flux=-0.8 * min(1.0, magnetic / args.g2)
+    state = GaugeMatter(lattice, (occupied,), args.degree, **maps).state(
+        hopping=args.t, flux=0.8 * min(1.0, magnetic / args.g2)
     )
     return lattice, H, state
 
 
 def trace_fermions(args, lattice, H, state):
     """Minimize with the fermions traced. Returns the state, its chains, the history and the configurations to start from."""
-    sampler = mc.Metropolis([mc.Block(mc.sphere(0.5), repeat=4 * lattice.n_links), mc.Block(mc.reflect(lattice.cuts))])
+    local, center = link_moves(lattice)
+    sampler = mc.Metropolis([mc.Block(local, repeat=4 * lattice.n_links), mc.Block(center)])
 
-    # Half of the chains start at cos B_p = 1, with the links in direction 2 equal to -1 on every other row, and
-    # half at random. Every stage and the final sampling start again. Chains that only continue never visit most
-    # configurations, and a state with maps can grow a second maximum of |Psi_G|^2 there, at high energy.
+    # Half of the chains start at cos B_p = 1 and half at random. Every stage and the final sampling start again.
+    # Chains that only continue never visit most configurations, and a state with maps can grow a second maximum of
+    # |Psi_G|^2 there, at high energy.
     key = jax.random.key(args.seed)
-    ordered = np.zeros((lattice.n_links, 4))
-    ordered[:, 0] = 1
-    ordered[lattice.n_sites :, 0] = (-1.0) ** (np.arange(lattice.n_sites) // args.L)
 
     def mixed(key):
-        return lattice.random(key, (args.chains,)).at[::2].set(ordered)
+        return lattice.random(key, (args.chains,)).at[::2].set(lattice.uniform(1))
 
     def start(state, stage, sweeps):
         a, b = jax.random.split(jax.random.fold_in(key, stage))
@@ -185,7 +173,7 @@ def trace_fermions(args, lattice, H, state):
 
 def run(args) -> None:
     clock = time.perf_counter()
-    key, magnetic = jax.random.key(args.seed), 4 / args.g2
+    key = jax.random.key(args.seed)
     lattice, H, state = problem(args)
     grown = None
     if args.smaller:
@@ -194,7 +182,7 @@ def run(args) -> None:
         matter = first.matter
         first, _, chains, *_ = trace_fermions(small, little, h, first)
         first = sample_fermions(small, little, h, first, chains.x)[0]
-        grown = grow(first.params, matter, state.matter)
+        grown = first.params | {"control": state.matter.enlarged(first.params["control"], matter)}
         print(f"smaller lattice {time.perf_counter() - clock:.0f} s", flush=True)
     state, sampler, chains, history, mixed = trace_fermions(args, lattice, H, state)
 
@@ -212,19 +200,18 @@ def run(args) -> None:
             terms = {k: jnp.sum(v) for k, v in H.densities(state, links).items() if k != "chemical"}
             total = sum(terms.values())
             slope = jax.grad(lambda s: state.control.log_psi(state.control.params, lattice.group.displace(links, s)))
-            electric = args.g2 / 2 * jnp.sum(slope(jnp.zeros((lattice.n_links, 3))) ** 2)
+            electric = args.g2 / 2 * jnp.sum(slope(jnp.zeros((lattice.n_links, lattice.group.dimension))) ** 2)
             return {
                 **{k: v.real / lattice.n_sites for k, v in terms.items()},
-                "energy": total.real / lattice.n_sites + 2 * magnetic,
+                "energy": total.real / lattice.n_sites,
                 "imaginary": total.imag / lattice.n_sites,
                 "electric_of_links": electric / lattice.n_sites,
-                "cos": -jnp.mean(lattice.plaquette_traces(links)),
+                "cos": jnp.mean(lattice.plaquette_traces(links).real),
             }
 
     chains, values = sampler.run(state, chains, args.draws, thin=5, observe=observe, chunk=chunk)
     values = {k: np.asarray(v, float) for k, v in values.items()}
     if not args.backflow:
-        values["magnetic"] = values["magnetic"] + 2 * magnetic
         # The released data of the paper contain only this sum.
         values["fermions"] = values["hopping"] + values["onsite"]
     row = {
@@ -232,6 +219,8 @@ def run(args) -> None:
         "g2": args.g2,
         "t": args.t,
         "mass": args.mass,
+        "colors": args.colors,
+        "baryons": args.baryons,
         "maps": args.maps,
         "backflow": args.backflow,
         "backflow_steps": args.backflow_steps if args.backflow else 0,
@@ -252,7 +241,12 @@ def run(args) -> None:
     row["drift_of_energy"] = drift if args.backflow else drift / lattice.n_sites
     row["seconds"] = round(time.perf_counter() - clock, 1)
     args.out.mkdir(parents=True, exist_ok=True)
-    kind = "_maps" * args.maps + "_backflow" * args.backflow
+    kind = (
+        f"_su{args.colors}" * (args.colors != 2)
+        + f"_b{args.baryons}" * bool(args.baryons)
+        + "_maps" * args.maps
+        + "_backflow" * args.backflow
+    )
     kind += f"_n{args.backflow_steps}" * (args.backflow and args.backflow_steps != 450)
     kind += f"_from{args.smaller}" * bool(args.smaller) + f"_w{args.fermion_electric:g}" * (args.fermion_electric != 1)
     name = f"L{args.L}_g{args.g2:.4g}_t{args.t:g}_m{args.mass:g}{kind}_s{args.seed}.json"
@@ -262,12 +256,19 @@ def run(args) -> None:
 
 def collect(args) -> None:
     """Write `results.csv`, with the released value of the paper after every quantity that has one."""
-    key = lambda r: (int(r["L"]), *(f"{float(r[k]):.4g}" for k in ("g2", "t", "mass")))
+    key = lambda r: (
+        int(r["L"]),
+        int(r.get("colors", 2)),
+        int(r.get("baryons", 0)),
+        *(f"{float(r[k]):.4g}" for k in ("g2", "t", "mass")),
+    )
     published = {key(r): r for r in ex.read_rows(HERE / "published.csv")}
     # The largest space comes last and has the lowest energy.
     exact = {key(r): r for r in ex.read_rows(HERE / "exact.csv")}
     compared = ("energy", "fermions", "electric_of_links", "magnetic", "cos")
     names = [
+        "colors",
+        "baryons",
         "L",
         "g2",
         "t",
@@ -287,13 +288,15 @@ def collect(args) -> None:
         "drift_of_energy",
         "electric",
     ]
-    absent = {"fermion_electric": 1.0, "backflow": False, "backflow_steps": 0}
+    absent = {"fermion_electric": 1.0, "backflow": False, "backflow_steps": 0, "colors": 2, "baryons": 0}
     absent |= {"smaller": 0, "large_steps": 0, "single": False}
     rows = [absent | json.loads(p.read_text()) for p in args.data.glob("*.json")]
     table = []
     for r in sorted(
         rows,
         key=lambda r: (
+            r["colors"],
+            r["baryons"],
             r["L"],
             r["maps"],
             r["backflow"],
@@ -328,6 +331,10 @@ if __name__ == "__main__":
     r.add_argument("--g2", type=float, required=True)
     r.add_argument("--t", type=float, default=1.0)
     r.add_argument("--mass", type=float, default=0.5)
+    r.add_argument(
+        "--baryons", type=int, default=0, help="number added to half filling, each with one fermion per color"
+    )
+    r.add_argument("--colors", type=int, choices=(2, 3), default=2)
     r.add_argument("--L", type=int, default=4)
     r.add_argument("--degree", type=int, default=6, help="degree of the polynomial of the hopping matrix")
     r.add_argument("--maps", action="store_true", help="add gauge-equivariant maps of the links")

@@ -75,7 +75,7 @@ class GaugeMatter:
     r"""Variational states of the links and fermions on `lattice`.
 
     `occupied` has one tuple of sites per species: the sites that are full, with every color, at strong
-    coupling. For U(1) they also fix the static charges; for SU(2) a full site is a singlet, and there are none. `degree` is that of the polynomial $g$. The function of the loops is
+    coupling. For U(1) they also fix the static charges; for SU(2) and SU(3) a full site is a singlet, and there are none. `degree` is that of the polynomial $g$. The function of the loops is
 
     $$
     \ln\Psi_G=-\tfrac12\sum_{pp'}\big(\alpha_{pp'}b_pb_{p'}+\alpha'_{pp'}b'_pb'_{p'}\big)
@@ -130,6 +130,30 @@ class GaugeMatter:
             b, line = getattr(plaquettes, part), getattr(lines, part)
             value += p["plaquette"] * jnp.sum(b) + p["line"] @ line - b @ p["pair"][self._pairs] @ b / 2
         return value
+
+    def enlarged(self, params: dict, smaller: "GaugeMatter") -> dict:
+        r"""The parameters `params` of $\Psi_G$ of the same state on a `smaller` periodic lattice, for this one.
+
+        All other parameters, also those of a `GaugeBackflow`, have the same meaning on both lattices. The couplings of
+        two plaquettes are kept up to half of the smaller lattice, where two displacements were one and share
+        the value. The closed lines through the origin have another length, and their coefficients start at zero.
+        """
+        if not (self.lattice.periodic and smaller.lattice.periodic):
+            raise ValueError("Both lattices must be periodic.")
+        new, old = np.array(self.lattice.shape), np.array(smaller.lattice.shape)
+        if np.any(new < old):
+            raise ValueError("The lattice of `smaller` must fit into this one.")
+        d = np.stack(np.unravel_index(np.arange(new.prod()), new), -1)
+        d = np.minimum(d, new - d) * np.where(d <= new // 2, 1, -1)
+        kept = np.all(2 * abs(d) <= old, axis=1)
+        shared = np.sum((2 * abs(d) == old) & (new > old), axis=1)
+        source = smaller._pairs[0, np.ravel_multi_index((d % old).T, old)]
+
+        def part(p):
+            pair = jnp.where(kept, p["pair"][source] / 2.0**shared, 0)
+            return p | {"pair": pair, "line": jnp.zeros_like(p["line"])}
+
+        return params | {"loops": {name: part(p) for name, p in params["loops"].items()}}
 
     def determinants(self, params: dict) -> list[tuple[Array, list[np.ndarray]]]:
         """Coefficients and starts of every determinant.

@@ -1,10 +1,12 @@
-r"""Exact ground state of SU(2) links and one species of staggered fermions on the 2x2 torus at half filling.
+r"""Exact ground state of SU(2) or SU(3) links and one species of staggered fermions on the 2x2 torus.
 
 The basis is gauge invariant: at every site, the invariant tensors of the four adjacent half-links and the
-fermions of the site, found as the kernel of the generators. A link has one spin j <= jmax, shared by its two ends.
-Hopping and plaquettes are products of invariant matrices of the sites, times sqrt((2j+1)/(2j'+1)) for every link.
+fermions of the site, found as the kernel of the raising operators. A link has one irreducible representation, shared by
+its two ends. Hopping and plaquettes are products of invariant matrices of the sites, times the root of the ratio of
+the dimensions for every link. The size of a representation is 2j for SU(2) and p + q for SU(3).
 
-    python exact.py --g2 1.154701 --twice-jmax 2
+    python exact.py --g2 1.154701 --largest 2
+    python exact.py --colors 3 --g2 4 --largest 1
 """
 
 import argparse
@@ -23,79 +25,146 @@ LINKS = [(x, TO[d][x]) for d in (0, 1) for x in range(4)]
 HALF = [[x, 4 + x, LINKS.index((TO[0][x], x)), 4 + TO[1][x]] for x in range(4)]
 
 
-def spin(J):
-    """Matrices x, y, z of the spin J/2, with m = J/2, J/2 - 1, ..."""
-    j = J / 2
-    m = j - np.arange(J + 1)
-    up = np.diag(np.sqrt(j * (j + 1) - m[1:] * (m[1:] + 1)), 1)
-    return np.array([(up + up.T) / 2, (up - up.T) / 2j, np.diag(m)])
+class Representations:
+    """Irreducible representations of SU(N) with real matrices of the raising operators, and their products with the fundamental one."""
+
+    def __init__(self, colors, largest):
+        self.labels = [
+            tuple(sum(v[k:]) for k in range(colors))
+            for v in itertools.product(range(largest + 1), repeat=colors - 1)
+            for v in [(*v, 0)]
+            if sum(v) <= largest
+        ]  # rows of Young diagrams, the last of them empty
+        self.size = np.array([m[0] for m in self.labels])
+        self.boxes = np.array([sum(m) for m in self.labels])
+        self.raising, self.weights = zip(*(self._matrices(m) for m in self.labels), strict=True)
+        self.dimension = np.array([w.shape[1] for w in self.weights])
+        N, k = colors, np.arange(1, colors + 1)
+        self.casimir = np.array([(sum(m * (np.array(m) - 2 * k + N + 1)) - sum(m) ** 2 / N) / 2 for m in self.labels])
+        fundamental = self._matrices((1,) + (0,) * (colors - 1))
+        self.C = {}
+        for J, a in enumerate(self.labels):
+            for row in range(colors):
+                b = np.array(a)
+                b[row] += 1
+                b = tuple(int(x) for x in b - b[-1])  # full columns are trivial
+                if b in self.labels:
+                    K = self.labels.index(b)
+                    self.C[J, K] = self._product(fundamental, J, K)
+
+    @staticmethod
+    def _patterns(top):
+        """Gelfand-Tsetlin patterns, from the row of length one to the row `top`. Those of `(1, 0, ...)` are the colors in order."""
+        rows = [[top]]
+        while len(rows[0][0]) > 1:
+            rows = [
+                [below, *p]
+                for p in rows
+                for below in itertools.product(*(range(a, b - 1, -1) for a, b in itertools.pairwise(p[0])))
+            ]
+        return [tuple(p) for p in rows]
+
+    def _weights(self, top):
+        """The differences of the numbers of neighbouring colors, zero for all of them in a singlet."""
+        total = np.array([[0, *map(sum, p)] for p in self._patterns(top)])
+        return -np.diff(np.diff(total, axis=1), axis=1).T
+
+    def _matrices(self, top):
+        patterns = self._patterns(top)
+        index = {p: i for i, p in enumerate(patterns)}
+        raising = np.zeros((len(top) - 1, len(patterns), len(patterns)))
+        for p, i in index.items():
+            shifted = [[m - j for j, m in enumerate(row)] for row in p]
+            for k in range(len(top) - 1):
+                for j, l in enumerate(shifted[k]):
+                    new = [list(row) for row in p]
+                    new[k][j] += 1
+                    to = index.get(tuple(map(tuple, new)))
+                    if to is None:
+                        continue
+                    below = shifted[k - 1] if k else []
+                    value = np.prod([x - l for x in shifted[k + 1]]) * np.prod([x - l - 1 for x in below])
+                    others = [(x - l) * (x - l - 1) for n, x in enumerate(shifted[k]) if n != j]
+                    raising[k, to, i] = np.sqrt(abs(value / np.prod(others)))
+        return raising, self._weights(top)
+
+    def _product(self, fundamental, J, K):
+        """Isometry `C[a, m, M]` from K to the product of the fundamental representation and J."""
+        a, m, M = len(fundamental[0][0]), self.dimension[J], self.dimension[K]
+        rows = []
+        for f, j, k in zip(fundamental[0], self.raising[J], self.raising[K], strict=True):
+            total = np.kron(f, np.eye(m)) + np.kron(np.eye(a), j)
+            for x, y in ((total, k), (total.T, k.T)):
+                rows.append(np.kron(x, np.eye(M)) - np.kron(np.eye(a * m), y.T))
+        kernel = null_space(np.concatenate(rows))
+        assert kernel.shape[1] == 1
+        return kernel.reshape(a, m, M) * np.sqrt(M)
 
 
-def clebsch(J, K):
-    """Isometry `C[a, m, M]` from spin K/2 to spin 1/2 times spin J/2, for K = J +- 1, real."""
-    s, j = spin(1), spin(J)
-    plus = lambda v: v[0] + 1j * v[1]
-    total = np.kron(plus(s), np.eye(J + 1)) + np.kron(np.eye(2), plus(j))
-    z = np.kron(s[2], np.eye(J + 1)) + np.kron(np.eye(2), j[2])
-    top = np.diag(np.isclose(np.diag(z), K / 2).astype(float))
-    kernel = np.linalg.svd(np.concatenate((total, np.eye(2 * J + 2) - top)))[2][-1].conj()
-    kernel = (kernel / kernel[np.argmax(abs(kernel))]).real
-    states = [kernel / np.linalg.norm(kernel)]
-    for _ in range(K):
-        v = (total.conj().T @ states[-1]).real
-        states.append(v / np.linalg.norm(v))
-    return np.array(states).T.reshape(2, J + 1, K + 1)
-
-
-# Fermions of a site: |0>, up|0>, down|0>, up down|0>.
-CREATE = np.zeros((2, 4, 4))
-CREATE[0][1, 0] = CREATE[0][3, 2] = 1
-CREATE[1][2, 0], CREATE[1][3, 1] = 1, -1
-NUMBER = np.array([0, 1, 1, 2])
+def create(colors):
+    """Creation operators of the colors on one site, and the number of fermions in every state."""
+    states = np.indices((2,) * colors).reshape(colors, -1)
+    operators = np.zeros((colors, 2**colors, 2**colors))
+    for a in range(colors):
+        for source, n in enumerate(states.T):
+            if not n[a]:
+                operators[a, source + 2 ** (colors - 1 - a), source] = (-1.0) ** n[:a].sum()
+    return operators, states.sum(0)
 
 
 class Site:
     """Invariant tensors, and the matrices of invariant operators between them."""
 
-    def __init__(self, D, most):
-        self.D, self.tensors, self.label = D, {}, []
-        fermion = np.einsum("aij,cab,bkj->cik", CREATE, spin(1), CREATE)
-        plus = lambda J: csr_array((J[0] + 1j * J[1]).real)
-        for js in itertools.product(range(D), repeat=4):
-            for n in range(3):
-                if (sum(js) + n) % 2 or sum(js) > most:
+    def __init__(self, irreps, colors, most):
+        self.irreps, self.colors, self.tensors, self.label = irreps, colors, {}, []
+        self.creation, number = create(colors)
+        raise_fermions = np.einsum("kij,klj->kil", self.creation[:-1], self.creation[1:])
+        occupied = np.einsum("aij,aij->ai", self.creation, self.creation)
+        weigh_fermions = occupied[:-1] - occupied[1:]
+        full = 2**colors
+        for js in itertools.product(range(len(irreps.labels)), repeat=4):
+            if sum(irreps.size[list(js)]) > most:
+                continue
+            flow = irreps.boxes[js[2]] + irreps.boxes[js[3]] - irreps.boxes[js[0]] - irreps.boxes[js[1]]
+            for n in range(colors + 1):
+                if (flow + n) % colors:
                     continue
-                keep = np.flatnonzero(n == NUMBER)
-                parts = [-np.swapaxes(spin(j), 1, 2) if h < 2 else spin(j) for h, j in enumerate(js)]
-                parts.append(fermion[:, keep][:, :, keep])
+                keep = np.flatnonzero(n == number)
+                # The outgoing half-links carry the conjugate representation.
+                parts = [
+                    -np.swapaxes(irreps.raising[j], 1, 2) if h < 2 else irreps.raising[j] for h, j in enumerate(js)
+                ]
+                weights = [-irreps.weights[j] if h < 2 else irreps.weights[j] for h, j in enumerate(js)]
+                parts.append(raise_fermions[:, keep][:, :, keep])
+                weights.append(weigh_fermions[:, keep])
                 dims = [p.shape[1] for p in parts]
                 size = np.prod(dims)
-                raising, z = csr_array((size, size)), np.zeros(size)
-                for h, p in enumerate(parts):
+                raising, z = [csr_array((size, size)) for _ in range(colors - 1)], np.zeros((colors - 1, size))
+                for h, (p, w) in enumerate(zip(parts, weights, strict=True)):
                     left, right = int(np.prod(dims[:h])), int(np.prod(dims[h + 1 :]))
-                    raising = raising + kron(kron(eye_array(left), plus(p)), eye_array(right), "csr")
-                    z += np.kron(np.kron(np.ones(left), np.diag(p[2]).real), np.ones(right))
-                # A state with z = 0 that cannot be raised is invariant.
-                level = np.flatnonzero(abs(z) < 1e-9)
-                up = np.flatnonzero(abs(z - 1) < 1e-9)
-                kernel = null_space(raising[up][:, level].toarray()) if len(up) else np.eye(len(level))
+                    for k in range(colors - 1):
+                        raising[k] = raising[k] + kron(kron(eye_array(left), csr_array(p[k])), eye_array(right), "csr")
+                        z[k] += np.kron(np.kron(np.ones(left), w[k]), np.ones(right))
+                # A state of weight zero that cannot be raised is invariant.
+                level = np.flatnonzero(np.all(abs(z) < 1e-9, axis=0))
+                rows = [row[row.count_nonzero(axis=1) > 0] for row in (e[:, level].tocsr() for e in raising)]
+                rows = np.concatenate([row.toarray() for row in rows])
+                kernel = null_space(rows) if len(rows) else np.eye(len(level))
                 if kernel.shape[1]:
                     v = np.zeros((size, kernel.shape[1]))
                     v[level] = kernel
-                    full = np.zeros((*dims[:4], 4, kernel.shape[1]))
-                    full[:, :, :, :, keep] = v.reshape(*dims, -1)
-                    self.tensors[js, n] = (len(self.label), full)
+                    tensor = np.zeros((*dims[:4], full, kernel.shape[1]))
+                    tensor[:, :, :, :, keep] = v.reshape(*dims, -1)
+                    self.tensors[js, n] = (len(self.label), tensor)
                     self.label += [(*js, n)] * kernel.shape[1]
         self.label = np.array(self.label)
-        self.C = {(J, K): clebsch(J, K) for J in range(D) for K in (J - 1, J + 1) if 0 <= K < D}
 
     def raised(self, h, tensor, js, dagger):
-        """Multiply half-link h by the components a of U, or of its complex conjugate. Yields spin and tensor[a, ...]."""
-        J = js[h]
-        for K in (J - 1, J + 1):
-            if 0 <= K < self.D:
-                C = np.swapaxes(self.C[K, J], 1, 2) if dagger else self.C[J, K]
-                yield K, np.moveaxis(np.tensordot(C, tensor, (1, h)), 1, h + 1)
+        """Multiply half-link h by the components a of U, or of its complex conjugate. Yields representation and tensor[a, ...]."""
+        for (J, K), C in self.irreps.C.items():
+            if (K if dagger else J) == js[h]:
+                C = np.swapaxes(C, 1, 2) if dagger else C
+                yield (J if dagger else K), np.moveaxis(np.tensordot(C, tensor, (1, h)), 1, h + 1)
 
     def matrix(self, apply):
         """Entries (to, from, value) of an operator given by its action on one tensor."""
@@ -116,7 +185,7 @@ class Site:
         def apply(js, n, T):
             k = n + 1 if create else n - 1
             for K, R in self.raised(h, T, js, False):
-                F = CREATE if create else np.swapaxes(CREATE, 1, 2)
+                F = self.creation if create else np.swapaxes(self.creation, 1, 2)
                 yield ((*js[:h], K, *js[h + 1 :]), k), np.moveaxis(np.einsum("aij,a...jv->...iv", F, R), -2, 4)
 
         return self.matrix(apply)
@@ -127,9 +196,9 @@ class Site:
         def apply(js, n, T):
             for K, R in self.raised(h, T, js, hd):
                 ks = (*js[:h], K, *js[h + 1 :])
-                out = [list(self.raised(i, R[a], ks, di)) for a in (0, 1)]
-                for (L, x), (_, y) in zip(*out, strict=True):
-                    yield ((*ks[:i], L, *ks[i + 1 :]), n), x[0] + y[1]
+                out = [list(self.raised(i, R[a], ks, di)) for a in range(self.colors)]
+                for terms in zip(*out, strict=True):
+                    yield ((*ks[:i], terms[0][0], *ks[i + 1 :]), n), sum(x[a] for a, (_, x) in enumerate(terms))
 
         return self.matrix(apply)
 
@@ -143,8 +212,10 @@ def grouped(entries, size):
 
 
 class Torus:
-    def __init__(self, D, most, filling=4):
-        self.site = site = Site(D, most)
+    def __init__(self, colors, largest, most, filling):
+        self.irreps, self.colors = Representations(colors, largest), colors
+        self.site = site = Site(self.irreps, colors, most)
+        D = len(self.irreps.labels)
         label = site.label
         self.size = len(label)
         # Join the sites one after the other on the links that they share.
@@ -162,7 +233,7 @@ class Torus:
             states = states[label[states, 4].sum(1) <= filling]
             # The total flux of the links that are already there, read at the first of their sites.
             ends = [(y, HALF[y].index(l)) for l in range(8) if (y := min(LINKS[l])) <= x]
-            states = states[sum(label[states[:, y], h] for y, h in ends) <= most]
+            states = states[sum(self.irreps.size[label[states[:, y], h]] for y, h in ends) <= most]
         states = states[label[states, 4].sum(1) == filling]
         code = self.encode(states)
         order = np.argsort(code)
@@ -171,7 +242,8 @@ class Torus:
     def encode(self, s):
         return ((s[:, 0] * self.size + s[:, 1]) * self.size + s[:, 2]) * self.size + s[:, 3]
 
-    def spins(self, s, l):
+    def representation(self, s, l):
+        """Number of the representation of link `l`."""
         x = LINKS[l][0]
         return self.site.label[s[:, x], HALF[x].index(l)]
 
@@ -180,7 +252,7 @@ class Torus:
 
         `power` maps every link that the product changes to 1 for U and -1 for its conjugate.
         """
-        factors = [(x, grouped(f, self.size)) for x, f in factors]
+        factors, d = [(x, grouped(f, self.size)) for x, f in factors], self.irreps.dimension
         rows, columns, values = [], [], []
         for start in range(0, len(self.states), chunk):
             source = np.arange(start, min(start + chunk, len(self.states)))
@@ -205,7 +277,7 @@ class Torus:
                         )
                 s, v, source = s[keep], v[keep], source[keep]
             for l, p in power.items():
-                v = v * np.sqrt((self.spins(self.states[source], l) + 1) / (self.spins(s, l) + 1.0)) ** p
+                v = v * np.sqrt(d[self.representation(self.states[source], l)] / d[self.representation(s, l)]) ** p
             code = self.encode(s)
             row = np.minimum(np.searchsorted(self.code, code), len(self.code) - 1)
             inside = self.code[row] == code  # the others have more than the largest total flux
@@ -220,7 +292,7 @@ class Torus:
         """Electric energy, plaquettes, hopping and staggered number, each summed over the lattice."""
         s, site = self.states, self.site
         n = site.label[s, 4]
-        electric = sum(self.spins(s, l) / 2 * (self.spins(s, l) / 2 + 1) for l in range(8))
+        electric = sum(self.irreps.casimir[self.representation(s, l)] for l in range(8))
         mass = n @ np.array([1, -1, -1, 1])
         hopping = 0
         for l, (x, y) in enumerate(LINKS):
@@ -230,6 +302,8 @@ class Torus:
             low, high = min(x, y), max(x, y)
             sign = (-1.0) ** n[:, low:high].sum(1)  # of the source state, the column
             if x > y:  # psi_y acts first and removes one fermion below x
+                sign = -sign
+            if l >= 4 and x >= 2:  # the staggered sign of links along axis 1
                 sign = -sign
             A.data *= sign[A.indices]
             hopping = hopping + A
@@ -246,7 +320,7 @@ class Torus:
             ]
             # The conjugate of U has the transposed matrix, so its weight is the inverse ratio.
             flux = flux + self.product(corners, {x: 1, 4 + right: 1, up: -1, 4 + x: -1}, chunk)
-        flux.data /= 2  # in place, since the matrix is large
+        flux.data /= self.colors  # in place, since the matrix is large
         return electric, flux, hopping, mass
 
 
@@ -258,7 +332,7 @@ def hamiltonian(diagonal, flux, hop, lam, t):
 
     def apply(x):
         x = x.ravel()
-        return diagonal * x + lam / 2 * (flux @ x + flux.T @ x) - t / 2 * (hop @ x + hop.T @ x)
+        return diagonal * x - lam / 2 * (flux @ x + flux.T @ x) - t / 2 * (hop @ x + hop.T @ x)
 
     return LinearOperator(flux.shape, matvec=apply, dtype=float)
 
@@ -266,16 +340,19 @@ def hamiltonian(diagonal, flux, hop, lam, t):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--g2", type=float, nargs="+", required=True)
-    p.add_argument("--twice-jmax", type=int, default=2)
-    p.add_argument("--flux", type=int, default=10**6, help="largest sum of 2j over all links")
+    p.add_argument("--lam", type=float, nargs="+", help="magnetic couplings, instead of 4/g2")
+    p.add_argument("--colors", type=int, choices=(2, 3), default=2)
+    p.add_argument("--largest", type=int, default=2, help="largest representation of a link: 2j, or p + q")
+    p.add_argument("--flux", type=int, default=10**6, help="largest sum of the sizes over all links")
+    p.add_argument("--fermions", type=int, help="their number, half filling if it is not given")
     p.add_argument("--count", action="store_true", help="only print the number of states")
     p.add_argument("--t", type=float, default=1.0)
     p.add_argument("--mass", type=float, default=0.5)
     a = p.parse_args()
     clock = time.time()
-    torus = Torus(a.twice_jmax + 1, a.flux)
+    torus = Torus(a.colors, a.largest, a.flux, 2 * a.colors if a.fermions is None else a.fermions)
     print(
-        f"jmax {a.twice_jmax / 2} flux {a.flux}: {torus.size} tensors, {len(torus.states)} states, {time.time() - clock:.0f} s",
+        f"SU({a.colors}) largest {a.largest} flux {a.flux}: {torus.size} tensors, {len(torus.states)} states, {time.time() - clock:.0f} s",
         flush=True,
     )
     if a.count:
@@ -283,22 +360,21 @@ def main():
     electric, flux, hop, mass = torus.terms()
     for name, A in (("flux", flux), ("hopping", hop)):
         print(name, "entries", A.nnz, flush=True)
-    for g2 in a.g2:
-        lam = 4 / g2
+    for g2, lam in [(x, y) for x in a.g2 for y in a.lam or [4 / x]]:
         H = hamiltonian(g2 / 2 * electric + a.mass * mass + 4 * lam, flux, hop, lam, a.t)
         w, v = eigsh(H, k=1, which="SA", tol=1e-8)
         v = v[:, 0]
         e = lambda A, v=v: (v.conj() @ (A @ v)).real
-        spins = np.array([torus.spins(torus.states, l) for l in range(8)])
-        edge = np.sum(abs(v[spins.sum(0) >= a.flux - 1]) ** 2)
-        top = spins.max(0) == a.twice_jmax
+        sizes = np.array([torus.irreps.size[torus.representation(torus.states, l)] for l in range(8)])
+        edge = np.sum(abs(v[sizes.sum(0) >= a.flux - 1]) ** 2)
+        top = sizes.max(0) == a.largest
         parts = {"hopping": -a.t * e(hop)}  # the same as the mean with its conjugate
         parts["mass"] = a.mass * np.sum(abs(v) ** 2 * mass)
         parts["electric"] = g2 / 2 * np.sum(abs(v) ** 2 * electric)
         print(
-            f"g2 {g2:.6f} energy/site {w[0] / 4:.6f} cos {-e(flux) / 4:.6f}",
+            f"g2 {g2:.6f} lambda {lam:.6f} energy/site {w[0] / 4:.6f} cos {e(flux) / 4:.6f}",
             *(f"{name} {value / 4:.6f}" for name, value in parts.items()),
-            f"weight at jmax {np.sum(abs(v[top]) ** 2):.1e} at the largest flux {edge:.1e}",
+            f"weight at the largest {np.sum(abs(v[top]) ** 2):.1e} at the largest sum {edge:.1e}",
             f"{time.time() - clock:.0f} s",
             flush=True,
         )
