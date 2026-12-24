@@ -14,7 +14,7 @@ $\pm\lambda_i(\theta)$. Here the angle is a function of $\lambda_i(\theta)$, and
 
 The parts are independent of each other: `groups` holds the algebra of one link, `lattice` the geometry,
 `maps` gauge-equivariant functions of the links, `matter` the wavefunctions, `backflow` orbitals that also depend
-on the occupations, `electric` derivatives along the links and `hamiltonian` the energy.
+on the occupations, `periodic` Gaussian states without fermions for ground states and quenches, `electric` derivatives along the links and `hamiltonian` the energy.
 """
 
 from .backflow import GaugeBackflow
@@ -24,6 +24,7 @@ from .hamiltonian import KogutSusskind
 from .lattice import GaugeLattice
 from .maps import Identity, LinkMap, Smearing
 from .matter import GaugeMatter, covariant_orbitals
+from .periodic import Heights, PeriodicGaussian, PlaquetteModes, Windings, split_field
 
 __all__ = [
     "SU2",
@@ -31,10 +32,15 @@ __all__ = [
     "GaugeBackflow",
     "GaugeLattice",
     "GaugeMatter",
+    "Heights",
     "Identity",
     "KogutSusskind",
     "LinkMap",
+    "PeriodicGaussian",
+    "PlaquetteModes",
     "Smearing",
+    "Windings",
     "covariant_orbitals",
     "laplacian",
+    "split_field",
 ]
