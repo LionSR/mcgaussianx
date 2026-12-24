@@ -89,6 +89,10 @@ class NeuralGaussianPEPO(Model):
     and can break positivity. With the default `delay=1` this happens for structured tensors, for example if
     they do not couple the two spins; use a larger delay for them.
 
+    The elimination divides by $1+k_s k_s'^*$ on every site, where $k_s$ and $k_s'$ pair the two auxiliary modes
+    in $\psi(x,\cdot)$ and $\psi(y,\cdot)$. The result is NaN if this factor is exactly zero, which cannot happen at
+    $x=y$ with equal parameters.
+
     The model maps `(x, y)`, shape `(batch, 4 * n_sites)`, to $\log\rho(x,y)$. Both halves list the down and then
     the up occupations. The sum holds as written if $x$ and $y$ have up electron numbers of equal parity.
     Otherwise the term of $a$ carries the fermionic sign $(-1)^{N_\downarrow(a)}$. The network maps
