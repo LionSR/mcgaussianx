@@ -24,7 +24,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import optax
+import scipy.linalg
 from gaussianx import experiment as ex
+from gaussianx.operator.local import local_value
 from gaussianx.vqs.conditional import Amplitude
 
 import mcgaussianx as mc
@@ -64,13 +66,62 @@ class ScaledElectric(KogutSusskind):
         return terms | {"electric": terms["electric"] - (1 - self.weight) * fermions}
 
 
+@jax.jit
+def single_determinants(state, terms, x):
+    """Ratio of every determinant of a state with `moving` to the state itself, and this ratio times its local energy."""
+    count = state.params["moving"].shape[1]
+
+    def log_psi(state):
+        return jax.vmap(lambda c: state.log_psi(state.params, c))(x)
+
+    sampled = log_psi(state)
+
+    def one(k):
+        unit = jnp.zeros((2, count)).at[0, k].set(1.0)
+        part = copy.replace(state, params=state.params | {"moving": unit})
+        ratio = jnp.exp(log_psi(part) - sampled)
+        return ratio, ratio * local_value(terms, part, x)
+
+    return jax.lax.map(one, jnp.arange(count))
+
+
+def lowest_superposition(args, state, terms, sampler, x, key, draws=4):
+    """The state with the best amplitudes in `params["moving"]`, and chains for it that start at `x`.
+
+    The wavefunction is linear in the amplitudes. The matrices of the overlaps and of H between the determinants are
+    means over samples of a superposition with amplitudes of equal modulus. Samples of the optimized state can miss
+    configurations where another determinant is large, and then give levels that are much too low.
+    """
+    count = state.params["moving"].shape[1]
+    phase = 2 * jnp.pi * jax.random.uniform(key, count)
+    state = copy.replace(state, params=state.params | {"moving": jnp.array([jnp.cos(phase), jnp.sin(phase)])})
+    chains = sampler.init(jax.random.fold_in(key, 0), state, x)
+
+    parts, samples = [], draws * args.chains
+    for _ in range(draws):
+        chains = sampler.warmup(state, chains, args.warmup // draws)
+        for i in range(0, args.chains, args.chunk):
+            x = jax.tree.map(lambda v, i=i: v[i : i + args.chunk], chains.x)
+            parts.append(single_determinants(state, terms, x))
+    ratio, energy = (np.concatenate(v, axis=1).astype(complex) for v in zip(*parts, strict=True))
+    S, H = ratio.conj() @ ratio.T / samples, ratio.conj() @ energy.T / samples
+    values, vectors = scipy.linalg.eig(H, S)
+    best = vectors[:, np.argmin(values.real)]
+    best *= np.sqrt(count) / np.linalg.norm(best)
+    print(f"superposition {np.sort(values.real)[:3]}", flush=True)
+    moving = jnp.asarray(np.stack([best.real, best.imag]), state.params["moving"].dtype)
+    state = copy.replace(state, params=state.params | {"moving": moving})
+    return state, sampler.warmup(state, sampler.init(jax.random.fold_in(key, 1), state, chains.x), args.warmup)
+
+
 def sample_fermions(args, lattice, H, traced, links, start=None):
     """Let the orbitals of the optimized state depend on the occupations, and minimize again with both sampled.
 
     `start` are parameters from a smaller lattice. Then fewer steps with fewer samples are enough.
     Returns the state, the sampler, configurations to start from, the energies per site and the observables.
     """
-    joint = GaugeBackflow(traced.matter, width=args.width).state(traced, jax.random.key(args.seed))
+    moving = tuple(x for x in traced.matter.occupied[0] if lattice.signs[x] > 0) if args.moving else ()
+    joint = GaugeBackflow(traced.matter, width=args.width, moving=moving).state(traced, jax.random.key(args.seed))
     if start is not None:
         joint = copy.replace(joint, params=start)
     colors = lattice.group.colors
@@ -82,6 +133,8 @@ def sample_fermions(args, lattice, H, traced, links, start=None):
     first = {"link": links, "fermion": jnp.tile(jnp.asarray(full), (len(links), 1))}
     chains = sampler.warmup(joint, sampler.init(jax.random.key(args.seed), joint, first), args.warmup)
     history, key = [], jax.random.key(args.seed + 1)
+    if args.moving:
+        joint, chains = lowest_superposition(args, joint, terms, sampler, chains.x, jax.random.fold_in(key, 0))
     steps = (args.backflow_steps if start is None else args.large_steps) // 3
     block = args.refresh or max(steps, 1)
     sgd = cache(optax.sgd)  # `mc.minimize` compiles again for a new optimizer
@@ -108,6 +161,9 @@ def sample_fermions(args, lattice, H, traced, links, start=None):
                 single=args.single,
             )
             values.append(np.asarray(h.value) / lattice.n_sites)
+        if args.moving:
+            again = jax.random.fold_in(key, 1 + len(history))
+            joint, chains = lowest_superposition(args, joint, terms, sampler, chains.x, again)
         history.append(np.concatenate(values))
         print(f"backflow {history[-1][-10:].mean():.5f}", flush=True)
 
@@ -236,6 +292,7 @@ def run(args) -> None:
         "maps": args.maps,
         "backflow": args.backflow,
         "backflow_steps": args.backflow_steps if args.backflow else 0,
+        "moving": args.moving,
         "refresh": args.refresh,
         "smaller": args.smaller,
         "large_steps": args.large_steps if args.smaller else 0,
@@ -261,6 +318,7 @@ def run(args) -> None:
         + "_backflow" * args.backflow
     )
     kind += f"_n{args.backflow_steps}" * (args.backflow and args.backflow_steps != 450)
+    kind += "_moving" * args.moving
     kind += f"_r{args.refresh}" * bool(args.refresh)
     kind += f"_from{args.smaller}" * bool(args.smaller) + f"_w{args.fermion_electric:g}" * (args.fermion_electric != 1)
     name = f"L{args.L}_g{args.g2:.4g}_t{args.t:g}_m{args.mass:g}{kind}_s{args.seed}.json"
@@ -290,6 +348,7 @@ def collect(args) -> None:
         "maps",
         "backflow",
         "backflow_steps",
+        "moving",
         "refresh",
         "smaller",
         "large_steps",
@@ -304,7 +363,7 @@ def collect(args) -> None:
         "electric",
     ]
     absent = {"fermion_electric": 1.0, "backflow": False, "backflow_steps": 0, "colors": 2, "baryons": 0}
-    absent |= {"refresh": 0, "smaller": 0, "large_steps": 0, "single": False}
+    absent |= {"moving": False, "refresh": 0, "smaller": 0, "large_steps": 0, "single": False}
     rows = [absent | json.loads(p.read_text()) for p in sorted(args.data.glob("*.json"))]
     table = []
     for r in sorted(
@@ -358,6 +417,9 @@ if __name__ == "__main__":
     r.add_argument(
         "--refresh", type=int, default=0, help="with --backflow, steps after which 1/8 of the chains start at random"
     )
+    r.add_argument(
+        "--moving", action="store_true", help="with --backflow, let the added baryons start at any even site"
+    )
     r.add_argument("--smaller", type=int, default=0, help="with --backflow, optimize first on a lattice of this size")
     r.add_argument("--large-steps", type=int, default=150, help="with --smaller, steps on the lattice of size L")
     r.add_argument("--single", action="store_true", help="minimize the backflow in single precision")
@@ -379,5 +441,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.call is run and (args.smaller or args.refresh) and not args.backflow:
         parser.error("--smaller and --refresh need --backflow")
+    if args.call is run and args.moving and (not args.backflow or not args.baryons or args.smaller):
+        parser.error("--moving needs --backflow and --baryons, and does not work with --smaller")
     with jax.enable_x64():
         args.call(args)

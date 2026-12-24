@@ -46,16 +46,24 @@ def test_mean_over_occupations_is_wicks_theorem(group):
 
 
 @pytest.mark.parametrize(
-    ("group", "occupied", "canted"),
-    [(U1(), ((1, 2), (0, 3)), False), (U1(), ((1, 2), (0, 3)), True), (SU2(), ((1, 2),), False)],
-    ids=["U1", "U1 canted", "SU2"],
+    ("group", "occupied", "canted", "moving"),
+    [
+        (U1(), ((1, 2), (0, 3)), False, ()),
+        (U1(), ((1, 2), (0, 3)), True, ()),
+        (SU2(), ((1, 2),), False, ()),
+        (SU2(), ((1, 2),), False, (1,)),
+    ],
+    ids=["U1", "U1 canted", "SU2", "SU2 moving"],
 )
-def test_backflow_starts_at_the_traced_state_and_keeps_the_gauge_symmetry(group, occupied, canted):
-    """Norm and energy at fixed links, summed over all occupations. A gauge transformation mixes the colors."""
+def test_backflow_starts_at_the_traced_state_and_keeps_the_gauge_symmetry(group, occupied, canted, moving):
+    """Norm and energy at fixed links, summed over all occupations. A gauge transformation mixes the colors.
+
+    With `moving` the state does not start at the traced one, and only the symmetry is checked.
+    """
     lattice = GaugeLattice((2, 2), group=group)
     H = KogutSusskind(lattice, *map(jnp.asarray, (0.7, 1.1, 0.8, 0.3)), jnp.zeros(len(occupied)))
     traced = GaugeMatter(lattice, occupied, degree=2, canted=canted).state(hopping=0.7, flux=0.4)
-    state = GaugeBackflow(traced.matter, width=4).state(traced)
+    state = GaugeBackflow(traced.matter, width=4, moving=moving).state(traced)
     theta = lattice.random(jax.random.key(3))
     if canted or len(occupied) == 1:
         n = occupations(8, 4)
@@ -68,10 +76,11 @@ def test_backflow_starts_at_the_traced_state_and_keeps_the_gauge_symmetry(group,
         weight = jnp.exp(jax.vmap(state.log_probability)(x))
         return jnp.sum(weight), weight @ local_value(H.sampled(), state, x) / jnp.sum(weight)
 
-    log_weight = traced.log_probability(theta)
     norm, energy = norm_and_energy(state, theta)
-    np.testing.assert_allclose(norm, jnp.exp(log_weight), rtol=1e-12)
-    np.testing.assert_allclose(energy, H.local(traced, theta), rtol=1e-10)
+    log_weight = jnp.log(norm)
+    if not moving:
+        np.testing.assert_allclose(log_weight, traced.log_probability(theta), atol=1e-12)
+        np.testing.assert_allclose(energy, H.local(traced, theta), rtol=1e-10)
 
     network = state.params["network"]
     out = 0.1 * jax.random.normal(jax.random.key(4), network["out"].shape)
@@ -82,6 +91,31 @@ def test_backflow_starts_at_the_traced_state_and_keeps_the_gauge_symmetry(group,
     norm, energy = norm_and_energy(state, theta)
     assert abs(jnp.log(norm) - log_weight) > 0.1  # the network has an effect
     np.testing.assert_allclose(norm_and_energy(state, moved), (norm, energy), rtol=1e-9)
+
+
+def test_moving_fermions_are_a_superposition_of_determinants():
+    """Every term is the state with its sites fixed, up to a factor that does not depend on the occupations."""
+    lattice = GaugeLattice((2, 2), group=SU2())
+    links, n = lattice.random(jax.random.key(3)), occupations(8, 4)
+
+    def log_psi(sites, moving=(), amplitudes=None):
+        traced = GaugeMatter(lattice, (sites,), degree=2).state(hopping=0.7, flux=0.4)
+        backflow = GaugeBackflow(traced.matter, width=4, moving=moving)
+        params = backflow.state(traced).params
+        out = params["network"]["out"]
+        params["network"]["out"] = 0.1 * jax.random.normal(jax.random.key(4), out.shape)
+        if moving:
+            params["moving"] = jnp.stack([amplitudes.real, amplitudes.imag])
+        return jax.vmap(lambda n: backflow.log_psi(params, {"link": links, "fermion": n}))(n)
+
+    total = 0
+    amplitudes = jnp.array([0.3 + 0.1j, -0.5, 0.8j])
+    for phi, site, unit in zip(amplitudes, (0, 1, 3), jnp.eye(3, dtype=complex), strict=True):
+        term = jnp.exp(log_psi((1, 2), (1,), unit))
+        factor = term / jnp.exp(log_psi((2, site)))
+        np.testing.assert_allclose(factor, factor[0], rtol=1e-10)
+        total += phi * term
+    np.testing.assert_allclose(jnp.exp(log_psi((1, 2), (1,), amplitudes)), total, rtol=1e-10)
 
 
 def gaussian(width, x):
