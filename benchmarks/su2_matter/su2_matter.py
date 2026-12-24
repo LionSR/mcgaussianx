@@ -16,6 +16,7 @@ import copy
 import json
 import time
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import ClassVar
 
@@ -78,25 +79,36 @@ def sample_fermions(args, lattice, H, traced, links, start=None):
     local, center = link_moves(lattice)
     sampler = mc.Metropolis([mc.Block(local, "link", repeat=2 * lattice.n_links), mc.Block(center, "link"), hops])
     full = np.repeat(np.isin(np.arange(lattice.n_sites), traced.matter.occupied[0]), colors).astype(int)
-    x = {"link": links, "fermion": jnp.tile(jnp.asarray(full), (len(links), 1))}
-    chains = sampler.warmup(joint, sampler.init(jax.random.key(args.seed), joint, x), args.warmup)
-    history = []
+    first = {"link": links, "fermion": jnp.tile(jnp.asarray(full), (len(links), 1))}
+    chains = sampler.warmup(joint, sampler.init(jax.random.key(args.seed), joint, first), args.warmup)
+    history, key = [], jax.random.key(args.seed + 1)
+    steps = (args.backflow_steps if start is None else args.large_steps) // 3
+    block = args.refresh or max(steps, 1)
+    sgd = cache(optax.sgd)  # `mc.minimize` compiles again for a new optimizer
     for step, shift in ((0.02, 1e-2), (0.02, 1e-3), (0.005, 1e-3)):
-        rate = optax.sgd(min(step, 0.8 * float(H.longest_step)))
-        joint, chains, h = mc.minimize(
-            joint,
-            terms,
-            sampler,
-            chains,
-            rate,
-            steps=(args.backflow_steps if start is None else args.large_steps) // 3,
-            draws=2 if start is None else 1,
-            natural=True,
-            shift=shift,
-            chunk=args.chunk,
-            single=args.single,
-        )
-        history.append(np.asarray(h.value) / lattice.n_sites)
+        rate, values = sgd(min(step, 0.8 * float(H.longest_step))), []
+        for done in range(0, max(steps, 1), block):
+            if args.refresh:
+                # Chains that only continue cannot see a second maximum of |psi|^2 at high energy, which then grows.
+                key, k = jax.random.split(key)
+                new = lattice.random(k, (len(links),))
+                x = chains.x | {"link": chains.x["link"].at[::8].set(new[::8])}
+                chains = sampler.warmup(joint, chains._replace(x=x), args.warmup // 4)
+            joint, chains, h = mc.minimize(
+                joint,
+                terms,
+                sampler,
+                chains,
+                rate,
+                steps=min(block, steps - done),
+                draws=2 if start is None else 1,
+                natural=True,
+                shift=shift,
+                chunk=args.chunk,
+                single=args.single,
+            )
+            values.append(np.asarray(h.value) / lattice.n_sites)
+        history.append(np.concatenate(values))
         print(f"backflow {history[-1][-10:].mean():.5f}", flush=True)
 
     def observe(state, c):
@@ -107,7 +119,7 @@ def sample_fermions(args, lattice, H, traced, links, start=None):
             "cos": jnp.mean(lattice.plaquette_traces(c["link"]).real),
         }
 
-    return joint, sampler, x, history, observe
+    return joint, sampler, first, history, observe
 
 
 def problem(args):
@@ -224,6 +236,7 @@ def run(args) -> None:
         "maps": args.maps,
         "backflow": args.backflow,
         "backflow_steps": args.backflow_steps if args.backflow else 0,
+        "refresh": args.refresh,
         "smaller": args.smaller,
         "large_steps": args.large_steps if args.smaller else 0,
         "single": args.single,
@@ -248,6 +261,7 @@ def run(args) -> None:
         + "_backflow" * args.backflow
     )
     kind += f"_n{args.backflow_steps}" * (args.backflow and args.backflow_steps != 450)
+    kind += f"_r{args.refresh}" * bool(args.refresh)
     kind += f"_from{args.smaller}" * bool(args.smaller) + f"_w{args.fermion_electric:g}" * (args.fermion_electric != 1)
     name = f"L{args.L}_g{args.g2:.4g}_t{args.t:g}_m{args.mass:g}{kind}_s{args.seed}.json"
     (args.out / name).write_text(json.dumps(row, indent=1) + "\n")
@@ -264,7 +278,7 @@ def collect(args) -> None:
     )
     published = {key(r): r for r in ex.read_rows(HERE / "published.csv")}
     # The largest space comes last and has the lowest energy.
-    exact = {key(r): r for r in ex.read_rows(HERE / "exact.csv")}
+    exact = {key(r): r for name in ("exact", "exact_general") for r in ex.read_rows(HERE / f"{name}.csv")}
     compared = ("energy", "fermions", "electric_of_links", "magnetic", "cos")
     names = [
         "colors",
@@ -276,6 +290,7 @@ def collect(args) -> None:
         "maps",
         "backflow",
         "backflow_steps",
+        "refresh",
         "smaller",
         "large_steps",
         "single",
@@ -289,8 +304,8 @@ def collect(args) -> None:
         "electric",
     ]
     absent = {"fermion_electric": 1.0, "backflow": False, "backflow_steps": 0, "colors": 2, "baryons": 0}
-    absent |= {"smaller": 0, "large_steps": 0, "single": False}
-    rows = [absent | json.loads(p.read_text()) for p in args.data.glob("*.json")]
+    absent |= {"refresh": 0, "smaller": 0, "large_steps": 0, "single": False}
+    rows = [absent | json.loads(p.read_text()) for p in sorted(args.data.glob("*.json"))]
     table = []
     for r in sorted(
         rows,
@@ -340,6 +355,9 @@ if __name__ == "__main__":
     r.add_argument("--maps", action="store_true", help="add gauge-equivariant maps of the links")
     r.add_argument("--backflow", action="store_true", help="orbitals that depend on the occupations")
     r.add_argument("--backflow-steps", type=int, default=450)
+    r.add_argument(
+        "--refresh", type=int, default=0, help="with --backflow, steps after which 1/8 of the chains start at random"
+    )
     r.add_argument("--smaller", type=int, default=0, help="with --backflow, optimize first on a lattice of this size")
     r.add_argument("--large-steps", type=int, default=150, help="with --smaller, steps on the lattice of size L")
     r.add_argument("--single", action="store_true", help="minimize the backflow in single precision")
@@ -359,7 +377,7 @@ if __name__ == "__main__":
     c.add_argument("data", type=Path)
     c.set_defaults(call=collect)
     args = parser.parse_args()
-    if args.call is run and args.smaller and not args.backflow:
-        parser.error("--smaller needs --backflow")
+    if args.call is run and (args.smaller or args.refresh) and not args.backflow:
+        parser.error("--smaller and --refresh need --backflow")
     with jax.enable_x64():
         args.call(args)

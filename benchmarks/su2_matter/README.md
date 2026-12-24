@@ -143,21 +143,103 @@ There is no exact value on 4×4:
 - Several values in one cell are different random seeds. At $g^2=1.155$, three times as many steps with the backflow alone give 1.2124(3).
 - The released energy at $g^2=2.828$, 0.387, is still 0.023 below the best state. The disagreement above remains.
 
+### Larger lattices
+
+The networks do not depend on the size of the lattice. With `--smaller 4` they start from the parameters of 4×4 (2×2 for the 4×4 values at 1.155 and 2.828), with 150 further steps:
+
+| $g^2$ | 4×4 | 6×6 | 8×8, two seeds |
+|---|---|---|---|
+| 1.155 | 1.1980(3) | 1.1998(2) | 1.1993(1), 1.1993(1) |
+| 2 | 0.7474(2), 0.7477(2) | 0.7479(2) | 0.7479(1), 0.7479(1) |
+| 2.828 | 0.4114(3) | 0.4107(2) | 0.4109(2), 0.4110(1) |
+
+The variance of the total energy grows from about 0.1 on 4×4 to 0.5 on 8×8.
+
+### Comparison with another neural-network calculation
+
+Spriggs et al. ([arXiv:2612.19469](https://arxiv.org/abs/2612.19469), [data](https://doi.org/10.5281/zenodo.24990134)) use the same Hamiltonian, with networks for the links and traced fermions. Energies per site on 4×4:
+
+| $g^2$ | maps and backflow | arXiv:2612.19469 |
+|---|---|---|
+| 0.2 | 1.6583(3) | 1.7892 |
+| 0.4 | 1.5688(3) to 1.5695(3) | 1.6305 |
+| 0.7 | 1.4278(3) to 1.4287(3) | 1.4473 |
+| 1 | 1.2786(3) | 1.2947 |
+| 2 | 0.7474(2) | 0.7560(12) |
+| 4 | 0.1215(3) | 0.1258(20) |
+| 7 | −0.1893(5) | −0.1855(8) |
+| 10 | −0.3031(4) | −0.2970(24) |
+| 20 | −0.4160(4) | −0.4146(23) |
+
+All of ours are lower, at $g^2=4$ and 20 by no more than about two of their standard errors. At $g^2=2$ the difference is also 0.006 on 6×6 and 8×8.
+
+**Failures at weak coupling.** At $g^2=0.4$ and 0.7, half of six runs developed a second maximum of $|\Psi|^2$ at high energy, where chains that start at random stay. Their R-hat is above 7. With `--refresh 10`, one eighth of the chains starts at random again after every ten steps. Then one of six runs failed, with an R-hat of 5.4. The ranges in the table are the valid runs. All rows are in `data/results.csv`.
+
+## Phase diagram with an independent plaquette coupling
+
+`phase_diagram.py` follows [arXiv:2607.26132](https://arxiv.org/abs/2607.26132), where $\lambda$ does not depend on $g^2$, and compares with its [released data](https://doi.org/10.5281/zenodo.21649858) (CC-BY-4.0). The states have maps of the links and traced fermions on the scans of the flux, and no maps on the line $\lambda=4/g^2$.
+
+![Flux of the two branches, and chiral condensate](figure.webp)
+
+**We do not find the hysteresis of the flux.** The paper starts the optimization near $\cos B_p=1$ and near $-1$ and finds two branches. Ours end at nearly the same flux and energy:
+
+| lattice | $g^2$ | $\lambda$ | $\langle\cos B_p\rangle$ from −1 / +1, released | ours | energies per site, ours |
+|---|---|---|---|---|---|
+| 4×4 | 0.2 | −0.2 | −0.76 / −0.66 | −0.263 / −0.211 | −1.2514 / −1.2497 |
+| 4×4 | 0.2 | −0.05 | −0.64 / 0.63 | −0.032 / 0.006 | −1.0805 / −1.0805 |
+| 4×4 | 0.5 | −0.2 | −0.60 / −0.47 | −0.107 / −0.095 | −1.2163 / −1.2155 |
+| 6×6 | 0.2 | −0.05 | −0.56 / 0.57 | −0.033 / 0.006 | −1.0803 / −1.0802 |
+| 6×6 | 0.2 | 0 | −0.44 / 0.65 | 0.047 / 0.089 | −1.0316 / −1.0316 |
+| 6×6 | 0.5 | 0 | −0.35 / 0.39 | 0.029 / 0.032 | −1.0085 / −1.0085 |
+
+- The energies of our two starts differ by at most 0.0018 on 4×4 and 0.0005 on 6×6. At $g^2=0.2$ the flux still depends on the start by up to 0.05, so it is not known better than that.
+- We think that the published branches are not converged. The released files have no energies of the branches, so we could not test this directly.
+- At $g^2=0$ (`static`) the uniform configurations with $\cos B_p=\pm1$ cross at $\lambda=-0.048$, −0.041 and −0.040 for 4×4, 6×6 and 8×8. Between them other fluxes have a lower energy, so there is no direct jump on these lattices.
+
+**Fermions along $\lambda=4/g^2$.** The flux agrees within 0.045 on 4×4 and 0.02 on the larger lattices. The chiral condensate does not. At $g^2=20$ ours is −0.974 on all three lattices, and the released values are −0.979, −0.845 and −0.804. Strong coupling favors −1 without a dependence on the size. The square of the color charge and the structure factor differ in the same way. At $g^2=0.1$ the chains disagree on the fermions on 4×4 and 6×6 (R-hat 1.36 and 1.16), so those values are not reliable. `phase_line.csv`, `phase_flux.csv` and `phase_static.csv` have all values, `published_phase.csv` the released ones.
+
+## Added fermions
+
+`--baryons` adds baryons to half filling, each with one fermion of every color on one site. For SU(2) the weight of the traced fermions stays positive, so this case is only a test. Energies per site on 2×2 with one added pair:
+
+| $g^2$ | maps and backflow, two seeds | exact |
+|---|---|---|
+| 2 | 1.1531(8), 1.1531(4) | 1.1327 |
+| 2.828 | 0.8069(3), 0.8070(3) | 0.7829 |
+| 6.325 | 0.2178(3), 0.2172(6) | 0.2005 |
+
+**These states are much worse than at half filling.** The added pair starts at one fixed site, and the exact ground state is a superposition of all sites of its sublattice. At $g^2=6.325$ the variational energy is the mean of the two lowest exact levels, 0.2005 and 0.2359, as expected for a pair that stays. The energies on 4×4 with one, two and four pairs in `data/results.csv` have the same defect.
+
 ## SU(3)
 
-With `--colors 3` the links are SU(3) matrices and every site holds up to three fermions. The center of SU(3) has no element −1, so the staggered signs stay in the hopping. `--baryons` adds baryons to half filling, each with one fermion of every color.
+With `--colors 3` the links are SU(3) matrices and every site holds up to three fermions. The center of SU(3) has no element −1, so the staggered signs stay in the hopping.
 
 The determinant of one staggered species in given links in imaginary time is never negative for SU(2), at any real chemical potential: the hopping matrix commutes with $\sigma_2K$, whose square is −1. For SU(3) it is complex, also at half filling with $m\neq0$. Here the fermions are part of a wavefunction, and its weight is positive for every group and filling.
 
-Exact energies per site on 2×2 with the constant $\lambda$, where the sum of $p+q$ over the links is at most 8:
+Energies per site on 2×2 with the constant $\lambda$. In the exact ones the sum of $p+q$ over the links is at most 8:
 
-| $g^2$ | half filling | one baryon added |
-|---|---|---|
-| 2 | 0.6684 | 1.2816 |
-| 4 | −0.13141 | 0.42141 |
-| 8 | −0.48067 | 0.00713 |
+| $g^2$ | baryons added | no networks | maps and backflow | exact |
+|---|---|---|---|---|
+| 2 | 0 | 0.6792(10) | 0.6689(4) | 0.6684 |
+| 2 | 1 | 1.2936(11) | 1.2808(17) | 1.2816 |
+| 4 | 0 | −0.1285(8) | −0.1312(7) | −0.13141 |
+| 4 | 1 | 0.4250(8) | 0.4227(3) | 0.42141 |
+| 8 | 0 | −0.4793(5) | −0.4800(3) | −0.48067 |
+| 8 | 1 | 0.0081(6) | 0.0080(2) | 0.00713 |
 
-At $g^2=4$ and 8 a change of the limit from 6 to 8 moves them by at most 0.00002. At $g^2=2$ they still fall by 0.0019 at half filling and by 0.0012 with one baryon. `exact_su3.csv` has all values. Variational results are not included yet.
+At $g^2=4$ and 8 a change of the limit from 6 to 8 moves them by at most 0.00002. At $g^2=2$ they still fall by 0.0019 at half filling and by 0.0012 with one baryon. The two lowest levels with one baryon are degenerate on 2×2, so a baryon that starts at a fixed site costs no energy there. `exact_general.csv` has all values, also those of SU(2) with an added pair.
+
+On 4×4 there is no exact value. Energies per site with maps and backflow, one seed each, and the total energy of the added baryons:
+
+| $g^2$ | half filling | one baryon | two baryons | $E_1-E_0$ | $E_2-E_0$ |
+|---|---|---|---|---|---|
+| 2 | 0.6805(2) | 0.8298(3) | 0.9835(3) | 2.389(6) | 4.848(6) |
+| 4 | −0.1269(4) | 0.0101(3) | 0.1478(4) | 2.193(8) | 4.395(8) |
+| 8 | −0.4795(3) | −0.3575(2) | −0.2360(3) | 1.951(6) | 3.896(6) |
+
+- The networks lower the energy on 4×4 by at most 0.002 per site.
+- $E_2-2E_1+E_0$ is 0.07(1) at $g^2=2$ and zero within the errors at 4 and 8. This is not yet a result about the force between baryons: the baryons start at fixed sites, and the variational error of each energy is not known on 4×4.
+
 
 ## Commands
 
@@ -166,7 +248,12 @@ python su2_matter.py run --g2 2.828427 --L 8       # about 140 s on one A100
 python su2_matter.py run --g2 2.828427 --L 4 --maps
 python su2_matter.py run --g2 2.828427 --L 8 --fermion-electric 0.25    # the test, no Hamiltonian
 python su2_matter.py run --g2 2.828427 --L 4 --maps --backflow    # about 17 minutes
+python su2_matter.py run --g2 2 --L 8 --maps --backflow --single --smaller 4 --chunk 32    # 50 minutes
+python su2_matter.py run --g2 0.7 --L 4 --maps --backflow --single --refresh 10
+python su2_matter.py run --colors 3 --baryons 1 --g2 4 --L 4 --maps --backflow --single --chunk 32    # 35 minutes
 python su2_matter.py collect data
+python phase_diagram.py flux --g2 0.2 --lam -0.05 --start 1 --L 6 --maps --chunk 64    # 10 minutes
+python plot.py figure.pdf
 python exact.py --largest 2 --g2 2.828427          # j <= 1, seconds on a CPU
 python exact.py --colors 3 --largest 2 --flux 6 --g2 4 --fermions 9    # SU(3) with one baryon added
 python exact.py --largest 5 --flux 16 --g2 2       # 40 minutes and 123 GB with an earlier version that stored the whole matrix

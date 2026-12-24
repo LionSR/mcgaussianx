@@ -7,6 +7,7 @@ classical and the minimum over all of them needs no wavefunction. Signs and unit
     python phase_diagram.py line --g2 2.828427 --L 8
     python phase_diagram.py flux --g2 0.5 --lam -0.04 --L 4 --start -1
     python phase_diagram.py static --L 4 --lam -0.1 0 0.1
+    python phase_diagram.py collect <directory>        # one table for every scan
 """
 
 import argparse
@@ -18,6 +19,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import optax
+from gaussianx import experiment as ex
 from su2_matter import problem, trace_fermions
 
 import mcgaussianx as mc
@@ -183,6 +185,18 @@ def static(args) -> None:
         save(args, f"static_L{args.L}_lam{lam:g}", row)
 
 
+def collect(args) -> None:
+    """Write `phase_line.csv`, `phase_flux.csv` and `phase_static.csv`."""
+    for scan in ("line", "flux", "static"):
+        rows = [json.loads(p.read_text()) for p in args.data.glob(f"{scan}_*.json")]
+        if not rows:
+            continue
+        rows.sort(key=lambda r: [r.get(k, 0) for k in ("L", "g2", "lam", "start", "seed")])
+        names = list(dict.fromkeys(k for r in rows for k, v in r.items() if not isinstance(v, list)))
+        table = [[f"{r[k]:.6g}" if isinstance(r.get(k), float) else r.get(k, "") for k in names] for r in rows]
+        ex.write_rows(HERE / f"phase_{scan}.csv", table, names)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(required=True)
@@ -209,6 +223,9 @@ if __name__ == "__main__":
             p.add_argument("--lam", type=float, required=True)
             p.add_argument("--start", type=int, choices=(1, -1), required=True)
             p.add_argument("--width", type=float, default=2.0, help="first coefficient of the plaquettes")
+    p = commands.add_parser("collect", help=collect.__doc__.splitlines()[0])
+    p.add_argument("data", type=Path)
+    p.set_defaults(call=collect)
     args = parser.parse_args()
     with jax.enable_x64():
         args.call(args)
