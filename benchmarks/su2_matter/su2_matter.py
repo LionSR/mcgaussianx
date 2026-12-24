@@ -6,6 +6,8 @@ matrix without signs and turns cos B_p into -cos B_p. The printed values follow 
 Energies are per site.
 
     python su2_matter.py run --g2 2.828427 --L 8      # about two minutes on an A100
+    python su2_matter.py run --g2 2.828427 --L 2 --backflow    # fermions sampled, not in the paper
+    python su2_matter.py run --g2 2.828427 --L 8 --maps --backflow --smaller 4 --single
     python su2_matter.py collect data
 """
 
@@ -25,7 +27,7 @@ from gaussianx import experiment as ex
 from gaussianx.vqs.conditional import Amplitude
 
 import mcgaussianx as mc
-from mcgaussianx.gauge import SU2, GaugeLattice, GaugeMatter, KogutSusskind, Smearing
+from mcgaussianx.gauge import SU2, GaugeBackflow, GaugeLattice, GaugeMatter, KogutSusskind, Smearing
 
 HERE = Path(__file__).parent
 
@@ -52,7 +54,79 @@ class ScaledElectric(KogutSusskind):
         return terms | {"electric": terms["electric"] - (1 - self.weight) * fermions}
 
 
-def run(args) -> None:
+def grow(params, small, large):
+    """The parameters of a state of the matter `small` on the larger lattice of `large`.
+
+    Only the coupling of two plaquettes depends on the size. It keeps its values up to half of the small lattice, where
+    two displacements were one and share it. The lines around the torus are other loops there and start at zero.
+    """
+    L, half = large.lattice.shape[0], small.lattice.shape[0] // 2
+    loops = {}
+    for part, p in params["control"]["loops"].items():
+        pair = np.zeros(large.lattice.n_sites)
+        for d in np.ndindex(2 * half + 1, 2 * half + 1):
+            d = np.array(d) - half
+            old, new = (m._pairs[0, np.ravel_multi_index(d % m.lattice.shape, m.lattice.shape)] for m in (small, large))
+            pair[new] = p["pair"][old] / 2 ** np.sum((abs(d) == half) & (2 * half < L))
+        loops[part] = p | {"pair": jnp.asarray(pair), "line": jnp.zeros_like(p["line"])}
+    return params | {"control": params["control"] | {"loops": loops}}
+
+
+def sample_fermions(args, lattice, H, traced, links, start=None):
+    """Let the orbitals of the optimized state depend on the occupations, and minimize again with both sampled.
+
+    `start` are parameters from a smaller lattice. Then fewer steps with fewer samples are enough.
+    Returns the state, the sampler, configurations to start from, the energies per site and the observables.
+    """
+    joint = GaugeBackflow(traced.matter, width=args.width).state(traced, jax.random.key(args.seed))
+    if start is not None:
+        joint = copy.replace(joint, params=start)
+    terms, modes = H.sampled(), 2 * lattice.n_sites
+    sites = np.unique(np.sort(lattice.links, axis=1), axis=0)
+    colors = np.array([(a, b) for a in (0, 1) for b in (0, 1)])
+    pairs = (2 * sites[:, None] + colors).reshape(-1, 2)
+    same = 2 * np.arange(lattice.n_sites)[:, None] + np.array([0, 1])
+    hops = mc.Block(mc.exchange(np.concatenate((pairs, same))), "fermion", repeat=2 * modes)
+    moves = [
+        mc.Block(mc.sphere(0.5), "link", repeat=2 * lattice.n_links),
+        mc.Block(mc.reflect(lattice.cuts), "link"),
+    ]
+    sampler = mc.Metropolis([*moves, hops])
+    odd = np.repeat(lattice.signs < 0, 2).astype(int)
+    x = {"link": links, "fermion": jnp.tile(jnp.asarray(odd), (len(links), 1))}
+    chains = sampler.warmup(joint, sampler.init(jax.random.key(args.seed), joint, x), args.warmup)
+    history = []
+    for step, shift in ((0.02, 1e-2), (0.02, 1e-3), (0.005, 1e-3)):
+        rate = optax.sgd(min(step, 0.8 * float(H.longest_step)))
+        joint, chains, h = mc.minimize(
+            joint,
+            terms,
+            sampler,
+            chains,
+            rate,
+            steps=(args.backflow_steps if start is None else args.large_steps) // 3,
+            draws=2 if start is None else 1,
+            natural=True,
+            shift=shift,
+            chunk=args.chunk,
+            single=args.single,
+        )
+        history.append(np.asarray(h.value) / lattice.n_sites)
+        print(f"backflow {history[-1][-10:].mean():.5f}", flush=True)
+
+    def observe(state, c):
+        total = sum(term.local(state, c) for term in terms)
+        return {
+            "energy": total.real / lattice.n_sites - 2 * H.magnetic,
+            "imaginary": total.imag / lattice.n_sites,
+            "cos": -jnp.mean(lattice.plaquette_traces(c["link"])),
+        }
+
+    return joint, sampler, x, history, observe
+
+
+def problem(args):
+    """The lattice, the Hamiltonian and the first state."""
     lattice, magnetic = GaugeLattice((args.L, args.L), group=SU2()), 4 / args.g2
     odd = tuple(int(x) for x in np.flatnonzero(lattice.signs < 0))
     H = KogutSusskind(lattice, *(jnp.asarray(v) for v in (args.g2, -magnetic, args.t / 2, args.mass)), jnp.zeros(1))
@@ -63,6 +137,11 @@ def run(args) -> None:
     state = GaugeMatter(lattice, (odd,), args.degree, **maps).state(
         hopping=args.t, flux=-0.8 * min(1.0, magnetic / args.g2)
     )
+    return lattice, H, state
+
+
+def trace_fermions(args, lattice, H, state):
+    """Minimize with the fermions traced. Returns the state, its chains, the history and the configurations to start from."""
     sampler = mc.Metropolis([mc.Block(mc.sphere(0.5), repeat=4 * lattice.n_links), mc.Block(mc.reflect(lattice.cuts))])
 
     # Half of the chains start at cos B_p = 1, with the links in direction 2 equal to -1 on every other row, and
@@ -73,12 +152,16 @@ def run(args) -> None:
     ordered[:, 0] = 1
     ordered[lattice.n_sites :, 0] = (-1.0) ** (np.arange(lattice.n_sites) // args.L)
 
+    def mixed(key):
+        return lattice.random(key, (args.chains,)).at[::2].set(ordered)
+
     def start(state, stage, sweeps):
         a, b = jax.random.split(jax.random.fold_in(key, stage))
-        x = lattice.random(a, (args.chains,)).at[::2].set(ordered)
-        return sampler.warmup(state, sampler.init(b, state, x), sweeps)
+        return sampler.warmup(state, sampler.init(b, state, mixed(a)), sweeps)
 
-    clock = time.perf_counter()
+    if args.smaller:  # the state comes from a smaller lattice
+        return state, sampler, None, [], mixed
+
     history = []
     for stage, (step, shift) in enumerate(((0.05, 1e-2), (0.1, 1e-2), (0.1, 1e-2), (0.03, 1e-3))):
         chains = start(state, stage, args.warmup)
@@ -97,32 +180,64 @@ def run(args) -> None:
             chunk=args.chunk,
         )
         history.append(np.asarray(h.value))
-    chains = start(state, len(history), 2 * args.warmup)
+    return state, sampler, start(state, len(history), 2 * args.warmup), history, mixed
 
-    def observe(state, links):
-        terms = {k: jnp.sum(v) for k, v in H.densities(state, links).items() if k != "chemical"}
-        total = sum(terms.values())
-        slope = jax.grad(lambda s: state.control.log_psi(state.control.params, lattice.group.displace(links, s)))
-        electric = args.g2 / 2 * jnp.sum(slope(jnp.zeros((lattice.n_links, 3))) ** 2)
-        return {
-            **{k: v.real / lattice.n_sites for k, v in terms.items()},
-            "energy": total.real / lattice.n_sites + 2 * magnetic,
-            "imaginary": total.imag / lattice.n_sites,
-            "electric_of_links": electric / lattice.n_sites,
-            "cos": -jnp.mean(lattice.plaquette_traces(links)),
-        }
 
-    chains, values = sampler.run(state, chains, args.draws, thin=5, observe=observe)
+def run(args) -> None:
+    clock = time.perf_counter()
+    key, magnetic = jax.random.key(args.seed), 4 / args.g2
+    lattice, H, state = problem(args)
+    grown = None
+    if args.smaller:
+        small = argparse.Namespace(**vars(args) | {"L": args.smaller, "smaller": 0})
+        little, h, first = problem(small)
+        matter = first.matter
+        first, _, chains, *_ = trace_fermions(small, little, h, first)
+        first = sample_fermions(small, little, h, first, chains.x)[0]
+        grown = grow(first.params, matter, state.matter)
+        print(f"smaller lattice {time.perf_counter() - clock:.0f} s", flush=True)
+    state, sampler, chains, history, mixed = trace_fermions(args, lattice, H, state)
+
+    if args.backflow:
+        links = chains.x if grown is None else mixed(jax.random.fold_in(key, 99))
+        state, sampler, x, history, observe = sample_fermions(args, lattice, H, state, links, grown)
+        x["link"] = mixed(jax.random.fold_in(key, 100))
+        chains = sampler.init(jax.random.fold_in(key, 101), state, x)
+        chains = sampler.warmup(state, chains, 2 * args.warmup)
+        chunk = args.chunk
+    else:
+        chunk = None
+
+        def observe(state, links):
+            terms = {k: jnp.sum(v) for k, v in H.densities(state, links).items() if k != "chemical"}
+            total = sum(terms.values())
+            slope = jax.grad(lambda s: state.control.log_psi(state.control.params, lattice.group.displace(links, s)))
+            electric = args.g2 / 2 * jnp.sum(slope(jnp.zeros((lattice.n_links, 3))) ** 2)
+            return {
+                **{k: v.real / lattice.n_sites for k, v in terms.items()},
+                "energy": total.real / lattice.n_sites + 2 * magnetic,
+                "imaginary": total.imag / lattice.n_sites,
+                "electric_of_links": electric / lattice.n_sites,
+                "cos": -jnp.mean(lattice.plaquette_traces(links)),
+            }
+
+    chains, values = sampler.run(state, chains, args.draws, thin=5, observe=observe, chunk=chunk)
     values = {k: np.asarray(v, float) for k, v in values.items()}
-    values["magnetic"] = values["magnetic"] + 2 * magnetic
-    # The released data of the paper contain only this sum.
-    values["fermions"] = values["hopping"] + values["onsite"]
+    if not args.backflow:
+        values["magnetic"] = values["magnetic"] + 2 * magnetic
+        # The released data of the paper contain only this sum.
+        values["fermions"] = values["hopping"] + values["onsite"]
     row = {
         "L": args.L,
         "g2": args.g2,
         "t": args.t,
         "mass": args.mass,
         "maps": args.maps,
+        "backflow": args.backflow,
+        "backflow_steps": args.backflow_steps if args.backflow else 0,
+        "smaller": args.smaller,
+        "large_steps": args.large_steps if args.smaller else 0,
+        "single": args.single,
         "fermion_electric": args.fermion_electric,
         "steps": 4 * (args.steps // 4),
         "chains": args.chains,
@@ -133,10 +248,13 @@ def run(args) -> None:
         row |= {name: e.mean, f"{name}_error": e.error, f"{name}_rhat": e.rhat}
     row["variance"] = float((np.var(values["energy"]) + np.mean(values["imaginary"] ** 2)) * lattice.n_sites**2)
     half = len(history[-1]) // 2
-    row["drift_of_energy"] = float(history[-1][:half].mean() - history[-1][half:].mean()) / lattice.n_sites
+    drift = float(history[-1][:half].mean() - history[-1][half:].mean())
+    row["drift_of_energy"] = drift if args.backflow else drift / lattice.n_sites
     row["seconds"] = round(time.perf_counter() - clock, 1)
     args.out.mkdir(parents=True, exist_ok=True)
-    kind = "_maps" * args.maps + f"_w{args.fermion_electric:g}" * (args.fermion_electric != 1)
+    kind = "_maps" * args.maps + "_backflow" * args.backflow
+    kind += f"_n{args.backflow_steps}" * (args.backflow and args.backflow_steps != 450)
+    kind += f"_from{args.smaller}" * bool(args.smaller) + f"_w{args.fermion_electric:g}" * (args.fermion_electric != 1)
     name = f"L{args.L}_g{args.g2:.4g}_t{args.t:g}_m{args.mass:g}{kind}_s{args.seed}.json"
     (args.out / name).write_text(json.dumps(row, indent=1) + "\n")
     print(json.dumps(row), flush=True)
@@ -146,6 +264,8 @@ def collect(args) -> None:
     """Write `results.csv`, with the released value of the paper after every quantity that has one."""
     key = lambda r: (int(r["L"]), *(f"{float(r[k]):.4g}" for k in ("g2", "t", "mass")))
     published = {key(r): r for r in ex.read_rows(HERE / "published.csv")}
+    # The largest space comes last and has the lowest energy.
+    exact = {key(r): r for r in ex.read_rows(HERE / "exact.csv")}
     compared = ("energy", "fermions", "electric_of_links", "magnetic", "cos")
     names = [
         "L",
@@ -153,6 +273,11 @@ def collect(args) -> None:
         "t",
         "mass",
         "maps",
+        "backflow",
+        "backflow_steps",
+        "smaller",
+        "large_steps",
+        "single",
         "fermion_electric",
         "steps",
         "chains",
@@ -162,17 +287,37 @@ def collect(args) -> None:
         "drift_of_energy",
         "electric",
     ]
-    rows = [{"fermion_electric": 1.0} | json.loads(p.read_text()) for p in args.data.glob("*.json")]
+    absent = {"fermion_electric": 1.0, "backflow": False, "backflow_steps": 0}
+    absent |= {"smaller": 0, "large_steps": 0, "single": False}
+    rows = [absent | json.loads(p.read_text()) for p in args.data.glob("*.json")]
     table = []
     for r in sorted(
-        rows, key=lambda r: (r["L"], r["maps"], -r["fermion_electric"], -r["g2"], -r["t"], r["mass"], r["seed"])
+        rows,
+        key=lambda r: (
+            r["L"],
+            r["maps"],
+            r["backflow"],
+            -r["fermion_electric"],
+            -r["g2"],
+            -r["t"],
+            r["mass"],
+            r["seed"],
+        ),
     ):
         reference = published.get(key(r), {})
-        values = [r[k] for k in names]
+        values = [r.get(k, "") for k in names]
         for k in compared:
-            values += [r[k], r[f"{k}_error"], reference.get(k, "")]
+            # Runs with sampled fermions measure only the energy and the plaquettes.
+            values += [r.get(k, ""), r.get(f"{k}_error", ""), reference.get(k, "")]
+        # The factor on the electric energy of the fermions belongs to no Hamiltonian.
+        values += [exact.get(key(r), {}).get(k, "") if r["fermion_electric"] == 1 else "" for k in ("energy", "cos")]
         table.append([f"{v:.6g}" if isinstance(v, float) else v for v in values])
-    columns = [*names, *(f"{k}{end}" for k in compared for end in ("", "_error", "_published"))]
+    columns = [
+        *names,
+        *(f"{k}{end}" for k in compared for end in ("", "_error", "_published")),
+        "energy_exact",
+        "cos_exact",
+    ]
     ex.write_rows(args.data / "results.csv", table, columns)
 
 
@@ -186,6 +331,12 @@ if __name__ == "__main__":
     r.add_argument("--L", type=int, default=4)
     r.add_argument("--degree", type=int, default=6, help="degree of the polynomial of the hopping matrix")
     r.add_argument("--maps", action="store_true", help="add gauge-equivariant maps of the links")
+    r.add_argument("--backflow", action="store_true", help="orbitals that depend on the occupations")
+    r.add_argument("--backflow-steps", type=int, default=450)
+    r.add_argument("--smaller", type=int, default=0, help="with --backflow, optimize first on a lattice of this size")
+    r.add_argument("--large-steps", type=int, default=150, help="with --smaller, steps on the lattice of size L")
+    r.add_argument("--single", action="store_true", help="minimize the backflow in single precision")
+    r.add_argument("--width", type=int, default=16, help="channels of the network of the backflow")
     r.add_argument(
         "--fermion-electric", type=float, default=1.0, help="test: factor on the electric energy of the fermion state"
     )
@@ -201,5 +352,7 @@ if __name__ == "__main__":
     c.add_argument("data", type=Path)
     c.set_defaults(call=collect)
     args = parser.parse_args()
+    if args.call is run and args.smaller and not args.backflow:
+        parser.error("--smaller needs --backflow")
     with jax.enable_x64():
         args.call(args)

@@ -28,7 +28,7 @@ Values on the 8×8 torus, energies per site, this package / [released data](http
 
 ### Total energy
 
-The column `E_total_n` of Fig. 9 is the sum of the four terms above and leaves out the electric energy from derivatives of the fermion state. The full energy is released with Fig. 6. The table has ours without maps / the mean of the last five cycles there, per site and with the constant $2\lambda$:
+The column `E_total_n` of Fig. 9 is the sum of the four terms above and leaves out the electric energy from derivatives of the fermion state. The full energy is released with Fig. 6. The table has ours without maps / the mean of the last five cycles there, per site and with the constant $\lambda$:
 
 | $g^2$ | 4×4 | 6×6 | 8×8 |
 |---|---|---|---|
@@ -56,7 +56,7 @@ The energies of the algorithm in Table I are 5 to 7 standard errors below ours. 
 
 ## Test: a quarter of the electric energy of the fermions
 
-The electric energy has a part from the derivatives of $\Psi_G$ and one from the derivatives of the fermion state. With `--fermion-electric 0.25` the second part is multiplied by 1/4 and all parameters are optimized again. This energy does not belong to the Hamiltonian above. Values on 8×8, energies per site with the constant $2\lambda$:
+The electric energy has a part from the derivatives of $\Psi_G$ and one from the derivatives of the fermion state. With `--fermion-electric 0.25` the second part is multiplied by 1/4 and all parameters are optimized again. This energy does not belong to the Hamiltonian above. Values on 8×8, energies per site with the constant $\lambda$:
 
 | $g^2$ | energy, ours | energy, with 1/4 | energy, released | mass and hopping, ours | with 1/4 | released |
 |---|---|---|---|---|---|---|
@@ -97,15 +97,61 @@ With `--maps`, the fermions and $\Psi_G$ see links from a gauge-equivariant netw
 
 At $g^2=0.632$ three seeds agree within their errors. At $g^2=0.365$ there is no valid result with maps. In all three seeds some chains that start at random configurations stay in a region of high energy where $|\Psi_G|^2$ of the network is as large as in the normal region. Their rows in `data/results.csv` have R-hat above 9. Chains that only continue from the optimization do not show this.
 
+## Exact energies on 2×2
+
+`exact.py` diagonalizes the Hamiltonian on the 2×2 torus with four fermions in a basis of gauge-invariant states. A site has one basis state for every way to couple its four links and its fermions to a singlet. The largest spin $j$ of a link, or the sum of $2j$ over the eight links, is limited. The lowest eigenvalue comes from the Lanczos solver of SciPy. Every limit gives an upper bound of the energy, so the values fall toward the exact one.
+
+| $g^2$ | limit | gauge-invariant states | energy per site | $\langle\cos B_p\rangle$ | weight at the limit |
+|---|---|---|---|---|---|
+| 1.155 | $\sum 2j\le14$ | 848,042 | 1.0137 | 0.565 | 2.3e-2 |
+| 1.155 | $\sum 2j\le16$ | 2,318,076 | 0.9796 | 0.592 | 1.0e-2 |
+| 2 | $\sum 2j\le14$ | 848,042 | 0.64947 | 0.3489 | 6e-4 |
+| 2 | $\sum 2j\le16$ | 2,318,076 | 0.64911 | 0.3500 | 8e-5 |
+| 2.828 | $j\le1$ | 95,252 | 0.36147 | 0.1824 | 2.4e-2 |
+| 2.828 | $j\le3/2$ | 1,866,348 | 0.36055 | 0.1849 | 2.9e-4 |
+| 6.325 | $j\le3/2$ | 1,866,348 | −0.16448 | 0.0357 | 2e-7 |
+| 20 | $j\le3/2$ | 1,866,348 | −0.42098 | 0.0034 | 5e-12 |
+
+The energies for $g^2\ge2$ are converged to about 0.0001. **At $g^2=1.155$ the energy still falls by 0.034 in the last step, so there is no exact reference at this or weaker coupling.** `exact.csv` has all values.
+
+## Backflow
+
+With `--backflow`, the orbitals also depend on the number of fermions on every site. Then the fermions are no longer Gaussian at fixed links, and links and fermions are sampled together. Gauss's law stays exact. This goes beyond the paper too. Energies per site on 2×2, with the constant $\lambda$:
+
+| $g^2$ | neither | maps | backflow | maps and backflow | exact |
+|---|---|---|---|---|---|
+| 1.155 | 1.0730(40) | 1.0117(32) | 0.9602(3), 0.9612(4), 0.9612(3) | 0.95616(7), 0.95616(6) | below 0.9796 |
+| 2 | | | | 0.64946(8), 0.64926(13) | 0.64911 |
+| 2.828 | 0.3891(18) | 0.3848(19) | 0.3627(2), 0.3624(2), 0.3625(2) | 0.36137(11), 0.36130(11) | 0.36055 |
+| 6.325 | −0.1494(12) | −0.1510(14) | −0.1640(1), −0.1637(1), −0.1639(2) | −0.16389(9), −0.16367(13) | −0.16448 |
+
+- Where the exact energy is known, maps and backflow together are 0.0001 to 0.0009 per site above it. At $g^2=2.828$ this is 3% of the error of the state without networks.
+- No energy lies below an exact one that is converged.
+- At $g^2=6.325$ the maps add nothing to the backflow.
+
+There is no exact value on 4×4:
+
+| $g^2$ | neither | maps | backflow | maps and backflow |
+|---|---|---|---|---|
+| 1.155 | 1.2331(12) | 1.2012(4) | 1.2135(3), 1.2138(3), 1.2131(3) | 1.19690(7), 1.19690(7), 1.19688(7) |
+| 2.828 | 0.41439(22) | 0.41248(6) | 0.41180(9), 0.41186(9), 0.41182(9) | 0.41026(6), 0.41027(5), 0.41029(5) |
+| 6.325 | −0.14304(3) | −0.14313(2) | −0.14650(6), −0.14651(6), −0.14652(5) | |
+
+- Several values in one cell are different random seeds. At $g^2=1.155$, three times as many steps with the backflow alone give 1.2124(3).
+- The released energy at $g^2=2.828$, 0.387, is still 0.023 below the best state. The disagreement above remains.
+
 ## Commands
 
 ```sh
 python su2_matter.py run --g2 2.828427 --L 8       # about 140 s on one A100
 python su2_matter.py run --g2 2.828427 --L 4 --maps
 python su2_matter.py run --g2 2.828427 --L 8 --fermion-electric 0.25    # the test, no Hamiltonian
+python su2_matter.py run --g2 2.828427 --L 4 --maps --backflow    # about 17 minutes
 python su2_matter.py collect data
+python exact.py --twice-jmax 2 --g2 2.828427       # j <= 1, seconds on a CPU
+python exact.py --twice-jmax 5 --flux 16 --g2 2    # 40 minutes and 123 GB with an earlier version that stored the whole matrix
 ```
 
-Every stage of the optimization and the final sampling start new chains, half of them at random configurations. One random seed per point, except where noted. There is no exact reference with fermions at intermediate coupling.
+Every stage of the optimization and the final sampling start new chains, half of them at random configurations. One random seed per point, except where noted.
 
 `published.csv` contains numbers from the released data (CC BY 4.0).
