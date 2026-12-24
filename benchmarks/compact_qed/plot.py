@@ -16,7 +16,8 @@ def main(data: Path, output: Path) -> None:
         return zip(*points, strict=True)
 
     def ours(model, maps, observable):
-        points = [r for r in rows if r["model"] == model and r["L"] == "8" and r["maps"] == str(maps)]
+        kind = {"model": model, "L": "8", "maps": str(maps), "backflow": "False"}
+        points = [r for r in rows if kind.items() <= r.items()]
         return [[float(r[k]) for r in points] for k in ("g2", observable, f"{observable}_error")]
 
     with ng.plotting.style():

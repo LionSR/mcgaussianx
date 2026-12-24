@@ -9,7 +9,8 @@ weak coupling, where random chains stay in sectors of the flux that they cannot 
 them, and only the mean of N_1 - N_2 is fixed. With `--imbalance` this number is fixed, and mu is zero.
 
 With `--maps`, the loops of Psi_G and the hopping matrix of the fermions contain links from a gauge-equivariant
-network. This goes beyond the paper. Double precision is needed: the norm of the polynomial g is free, and
+network. With `--backflow`, the orbitals also depend on the occupations, and the fermions are sampled together with
+the links, in as many further steps. Both go beyond the paper. Double precision is needed: the norm of the polynomial g is free, and
 rounding errors make it drift.
 
     python compact_qed.py run pure_gauge --g2 1.0      # about a minute on an A100
@@ -17,6 +18,7 @@ rounding errors make it drift.
 """
 
 import argparse
+import copy
 import json
 import time
 from pathlib import Path
@@ -28,7 +30,7 @@ import optax
 from gaussianx import experiment as ex
 
 import mcgaussianx as mc
-from mcgaussianx.gauge import GaugeLattice, GaugeMatter, KogutSusskind, Smearing
+from mcgaussianx.gauge import GaugeBackflow, GaugeLattice, GaugeMatter, KogutSusskind, Smearing
 
 HERE = Path(__file__).parent
 PERIOD = 2 * np.pi
@@ -69,19 +71,60 @@ def ordered(lattice: GaugeLattice, magnetic: float) -> jax.Array:
     return jnp.asarray(links)
 
 
+def link_moves(lattice: GaugeLattice, on: str | None = None) -> list[mc.Block]:
+    """Single links, closed lines around the torus, and sectors of the flux."""
+    return [
+        mc.Block(mc.translate(period=PERIOD, single=True), on, repeat=2 * lattice.n_links),
+        mc.Block(mc.shift(lattice.cuts, 1.0, period=PERIOD), on, repeat=4),
+        mc.Block(mc.shift(lattice.flux_quanta, period=PERIOD), on, repeat=8),
+    ]
+
+
+def sample_fermions(args, lattice, H, matter, state, links):
+    """Add a backflow to the optimized `state` and minimize again, with samples of the links and the occupations."""
+    joint = GaugeBackflow(matter, width=args.width).state(state, jax.random.key(args.seed))
+    terms, n = H.sampled(), lattice.n_sites
+    pairs = np.unique(np.sort(lattice.links, axis=1), axis=0)
+    moves = link_moves(lattice, "link")
+    if args.L > 2:
+        # Every proposal costs a determinant, so most of the links move together.
+        together = mc.Block(mc.hamiltonian(0.05, steps=8, period=PERIOD), "link", repeat=2)
+        moves = [together, *(copy.replace(m, repeat=r) for m, r in zip(moves, (4, 2, 2), strict=True))]
+    hops = mc.Block(mc.exchange(np.concatenate((pairs, pairs + n))), "fermion", repeat=2 * n)
+    sampler = mc.Metropolis([*moves, hops])
+    occupied = np.concatenate([np.isin(np.arange(n), rows) for rows in matter.occupied]).astype(int)
+    x = {"link": links, "fermion": jnp.tile(jnp.asarray(occupied), (len(links), 1))}
+    chains = sampler.warmup(joint, sampler.init(jax.random.key(args.seed), joint, x), 50)
+    history = []
+    for step, shift in ((0.02, 1e-2), (0.02, 1e-3), (0.005, 1e-3)):
+        joint, chains, h = mc.minimize(
+            joint,
+            terms,
+            sampler,
+            chains,
+            optax.sgd(step),
+            steps=args.steps // 3,
+            draws=2,
+            natural=True,
+            shift=shift,
+            chunk=args.chunk,
+        )
+        history.append(np.asarray(h.value))
+        print(f"backflow {history[-1][-10:].mean():.4f} {float(h.variance[-10:].mean()):.4f}", flush=True)
+
+    def observe(state, c):
+        value = sum(term.local(state, c) for term in terms)
+        return {"energy": value.real, "imaginary": value.imag, "cos": lattice.plaquette_traces(c["link"]).real.mean()}
+
+    return joint, sampler, x, history, observe
+
+
 def run(args) -> None:
     lattice, H, matter, magnetic = problem(args)
     # The frequencies of the pure gauge field do not depend on g, and the width of the flux scales like this.
     flux = np.sign(magnetic) * min(0.4 * np.sqrt(abs(magnetic) / args.g2), abs(magnetic) / (2 * args.g2))
     state = matter.state(hopping=min(1.0, 1 / args.g2), flux=float(flux), cant=0.05)
-    n = lattice.n_links
-    sampler = mc.Metropolis(
-        [
-            mc.Block(mc.translate(period=PERIOD, single=True), repeat=2 * n),
-            mc.Block(mc.shift(lattice.cuts, 1.0, period=PERIOD), repeat=4),
-            mc.Block(mc.shift(lattice.flux_quanta, period=PERIOD), repeat=8),
-        ]
-    )
+    sampler = mc.Metropolis(link_moves(lattice))
     key = jax.random.key(args.seed)
     x = jnp.tile(ordered(lattice, magnetic), (args.chains, 1))
     mixed = args.g2 >= args.mixed_above
@@ -105,8 +148,6 @@ def run(args) -> None:
             chunk=args.chunk,
         )
         history.append(np.asarray(h.value))
-    # New chains for the final state, so that the result does not remember the optimization.
-    chains = sampler.warmup(state, sampler.init(jax.random.fold_in(key, 1), state, x), 2 * args.warmup)
 
     def observe(state, theta):
         terms = {k: jnp.sum(v) for k, v in H.densities(state, theta).items()}
@@ -125,13 +166,19 @@ def run(args) -> None:
             "sector": jnp.round(flux) ** 2,
         }
 
-    chains, values = sampler.run(state, chains, args.draws, thin=args.thin, observe=observe)
+    if args.backflow:
+        state, sampler, x, history, observe = sample_fermions(args, lattice, H, matter, state, x)
+    # New chains for the final state, so that the result does not remember the optimization.
+    chains = sampler.warmup(state, sampler.init(jax.random.fold_in(key, 1), state, x), 2 * args.warmup)
+    chunk = args.chunk if args.backflow else None
+    chains, values = sampler.run(state, chains, args.draws, thin=args.thin, observe=observe, chunk=chunk)
     row = {
         "model": args.model,
         "L": args.L,
         "g2": args.g2,
         "degree": matter.degree,
         "maps": args.maps,
+        "backflow": args.backflow,
         "steps": args.steps,
         "step": longest,
         "chains": args.chains,
@@ -155,7 +202,7 @@ def run(args) -> None:
         point += f"_m{args.mass:g}_{number}"
         row = {"mass": args.mass, "mu": args.mu} | ({} if matter.canted else {"imbalance": args.imbalance}) | row
     args.out.mkdir(parents=True, exist_ok=True)
-    name = f"{args.model}_L{args.L}_{point}_d{matter.degree}{'_maps' * args.maps}_s{args.seed}.json"
+    name = f"{args.model}_L{args.L}_{point}_d{matter.degree}{'_maps' * args.maps}{'_backflow' * args.backflow}_s{args.seed}.json"
     (args.out / name).write_text(json.dumps(row, indent=1) + "\n")
     print(json.dumps(row), flush=True)
 
@@ -222,6 +269,7 @@ def collect(args) -> None:
         "L",
         "g2",
         "maps",
+        "backflow",
         "degree",
         "steps",
         "step",
@@ -247,7 +295,10 @@ def collect(args) -> None:
     collect_density([r for r in rows if r["model"] == "finite_density"], args.data)
     rows = [r for r in rows if r["model"] != "finite_density"]
     table = []
-    for r in sorted(rows, key=lambda r: (r["model"], r["L"], r["maps"], r["g2"], r["degree"], r["seed"])):
+    for r in sorted(
+        rows, key=lambda r: (r["model"], r["L"], r["maps"], r.get("backflow", False), r["g2"], r["degree"], r["seed"])
+    ):
+        r.setdefault("backflow", False)
         observable, sources = references[r["model"]]
         values = (published.get((source, r["L"], round(r["g2"], 4)), "") for source in sources)
         r |= {"compared": observable, **dict(zip(("published", "reference"), values, strict=True))}
@@ -268,6 +319,8 @@ if __name__ == "__main__":
     density.add_argument("--imbalance", type=int, choices=range(0, 9, 2), help="finite_density: fixed N_1 - N_2")
     r.add_argument("--degree", type=int, default=6, help="degree of the polynomial of the hopping matrix")
     r.add_argument("--maps", action="store_true", help="add gauge-equivariant maps of the links")
+    r.add_argument("--backflow", action="store_true", help="two_flavors: orbitals that depend on the occupations")
+    r.add_argument("--width", type=int, default=16, help="channels of the network of the backflow")
     r.add_argument("--mixed-above", type=float, default=0.4, help="g2 from which half of the chains start at random")
     r.add_argument("--chains", type=int, default=512)
     r.add_argument("--warmup", type=int, default=100)
@@ -288,6 +341,8 @@ if __name__ == "__main__":
     if args.call is run:
         if (args.model == "finite_density") != bool(args.mu or args.imbalance is not None):
             parser.error("finite_density needs --mu or --imbalance, and the other models have neither")
+        if args.backflow and args.model != "two_flavors":
+            parser.error("--backflow is for two_flavors")
         if args.mass and args.model != "finite_density":
             parser.error("only finite_density has a mass")
         if args.imbalance is not None and (args.L % 2 or args.imbalance >= args.L**2):

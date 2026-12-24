@@ -100,7 +100,8 @@ def natural_gradient(
     guess
         Expected solution. The samples determine only its correction (SPRING, arXiv:2401.10190).
     clip
-        Largest deviation of a local energy in standard deviations, for the direction only.
+        Largest deviation of a local energy in standard deviations, for the direction only. It also weakens the force
+        that removes weight from a rare region of high energy. Leave it out if the runs are stable without it.
     chunk
         Number of samples differentiated together.
     """
