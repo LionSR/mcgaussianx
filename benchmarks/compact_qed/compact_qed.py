@@ -1,9 +1,12 @@
-r"""Compact QED in 2+1 dimensions, arXiv:2304.05916: Figs. 6 and 7 on the 8x8 lattice.
+r"""Compact QED in 2+1 dimensions, arXiv:2304.05916, on the 8x8 lattice.
 
 `pure_gauge` is the ground-state energy of H = g^2/2 sum E^2 + 1/g^2 sum (1 - cos theta_p). `two_flavors` is
 <cos theta_p> with two species at half filling, t = 1 and g_mag = -1. The two species start from the two
 sublattices, which is a Neel state at strong coupling. Chains start half ordered and half random, except at
 weak coupling, where random chains stay in sectors of the flux that they cannot leave.
+
+`finite_density` adds the term -mu (N_1 - N_2) / 2. With `--mu` the two species share one determinant that mixes
+them, and only the mean of N_1 - N_2 is fixed. With `--imbalance` this number is fixed, and mu is zero.
 
 With `--maps`, the loops of Psi_G and the hopping matrix of the fermions contain links from a gauge-equivariant
 network. This goes beyond the paper. Double precision is needed: the norm of the polynomial g is free, and
@@ -35,18 +38,26 @@ def problem(args) -> tuple[GaugeLattice, KogutSusskind, GaugeMatter, float]:
     """Lattice, Hamiltonian, ansatz, and the sign of the magnetic coupling."""
     lattice = GaugeLattice((args.L, args.L))
     odd, even = (tuple(int(x) for x in np.flatnonzero(lattice.signs == s)) for s in (-1, 1))
+    mu, canted = 0.0, False
     if args.model == "pure_gauge":
         occupied, magnetic, t, degree = (odd,), 1 / args.g2, 0.0, 0
     else:
         occupied, magnetic, t, degree = (odd, even), -1.0, 1.0, args.degree
-    couplings = (jnp.asarray(float(v)) for v in (args.g2, magnetic, t, 0.0))
-    H = KogutSusskind(lattice, *couplings, jnp.zeros(len(occupied)))
+    if args.model == "finite_density":
+        mu, canted = args.mu, args.imbalance is None
+        if not canted:
+            # One fermion per site in total, so that there are no static charges.
+            half, extra = args.L // 2, args.imbalance // 2
+            moved = [args.L * x + y for x, y in ((0, 0), (half, half), (0, half), (half, 0))][:extra]
+            occupied = (tuple(sorted((*odd, *moved))), tuple(x for x in even if x not in moved))
+    couplings = (jnp.asarray(float(v)) for v in (args.g2, magnetic, t, args.mass))
+    H = KogutSusskind(lattice, *couplings, jnp.array([-mu / 2, mu / 2])[: len(occupied)])
     maps = {}
     if args.maps:
         maps["dressing"] = Smearing(1, 4)
-        if args.model == "two_flavors":
+        if args.model != "pure_gauge":
             maps["backflow"] = Smearing(1, 4)
-    return lattice, H, GaugeMatter(lattice, occupied, degree, **maps), magnetic
+    return lattice, H, GaugeMatter(lattice, occupied, degree, canted=canted, **maps), magnetic
 
 
 def ordered(lattice: GaugeLattice, magnetic: float) -> jax.Array:
@@ -62,7 +73,7 @@ def run(args) -> None:
     lattice, H, matter, magnetic = problem(args)
     # The frequencies of the pure gauge field do not depend on g, and the width of the flux scales like this.
     flux = np.sign(magnetic) * min(0.4 * np.sqrt(abs(magnetic) / args.g2), abs(magnetic) / (2 * args.g2))
-    state = matter.state(hopping=min(1.0, 1 / args.g2), flux=float(flux))
+    state = matter.state(hopping=min(1.0, 1 / args.g2), flux=float(flux), cant=0.05)
     n = lattice.n_links
     sampler = mc.Metropolis(
         [
@@ -101,11 +112,14 @@ def run(args) -> None:
         terms = {k: jnp.sum(v) for k, v in H.densities(state, theta).items()}
         imaginary = sum(terms.values()).imag
         terms = {k: v.real for k, v in terms.items()}
+        energy = sum(terms.values())
         traces = lattice.plaquette_traces(theta)
         flux = jnp.sum(jnp.angle(traces * np.sign(magnetic))) / PERIOD
+        if matter.canted:
+            terms["imbalance"] = -2 / args.mu * terms["chemical"]
         return {
             **terms,
-            "energy": sum(terms.values()),
+            "energy": energy,
             "imaginary": imaginary,
             "cos": jnp.mean(traces.real),
             "sector": jnp.round(flux) ** 2,
@@ -135,15 +149,65 @@ def run(args) -> None:
     )
     row["acceptance"] = [round(float(a), 3) for a in chains.acceptance]
     row["seconds"] = round(time.perf_counter() - clock, 1)
+    point = f"g{args.g2:g}"
+    if args.model == "finite_density":
+        number = f"mu{args.mu:g}" if matter.canted else f"n{args.imbalance}"
+        point += f"_m{args.mass:g}_{number}"
+        row = {"mass": args.mass, "mu": args.mu} | ({} if matter.canted else {"imbalance": args.imbalance}) | row
     args.out.mkdir(parents=True, exist_ok=True)
-    (
-        args.out / f"{args.model}_L{args.L}_g{args.g2:g}_d{matter.degree}{'_maps' * args.maps}_s{args.seed}.json"
-    ).write_text(json.dumps(row, indent=1) + "\n")
+    name = f"{args.model}_L{args.L}_{point}_d{matter.degree}{'_maps' * args.maps}_s{args.seed}.json"
+    (args.out / name).write_text(json.dumps(row, indent=1) + "\n")
     print(json.dumps(row), flush=True)
 
 
+def collect_density(rows: list[dict], data: Path) -> None:
+    r"""Write `density.csv`: the lowest energy at every chemical potential, with the published states next to it.
+
+    A state with a fixed number has the energy $E_0(\Delta N)-\mu\Delta N/2$, and the lowest of them is compared.
+    """
+    published, fixed = {}, {}
+    for r in ex.read_rows(HERE / "published_density.csv"):
+        published.setdefault((int(r["L"]), float(r["g2"]), float(r["mass"])), {})[int(r["imbalance"])] = float(
+            r["energy"]
+        )
+    for r in rows:
+        if r["mu"] == 0:
+            energies = fixed.setdefault((r["L"], r["g2"], r["mass"]), {})
+            energies[r["imbalance"]] = min(r["energy"], energies.get(r["imbalance"], np.inf))
+
+    def lowest(energies, mu):
+        # Exchanging the species reverses the imbalance, so the states with a positive one also serve a negative mu.
+        return min(((e - abs(mu) * n / 2, n if mu > 0 else -n) for n, e in energies.items()), default=("", ""))
+
+    names = [
+        "L",
+        "g2",
+        "mass",
+        "mu",
+        "degree",
+        "maps",
+        "seed",
+        "imbalance",
+        "imbalance_error",
+        "energy",
+        "energy_error",
+        "energy_rhat",
+        "variance",
+    ]
+    table = []
+    for r in sorted((r for r in rows if r["mu"]), key=lambda r: tuple(r[k] for k in names[:7])):
+        point = r["L"], r["g2"], r["mass"]
+        values = [
+            *(r[k] for k in names),
+            *lowest(fixed.get(point, {}), r["mu"]),
+            *lowest(published.get(point, {}), r["mu"]),
+        ]
+        table.append([f"{v:.6g}" if isinstance(v, float) else v for v in values])
+    ex.write_rows(data / "density.csv", table, [*names, "fixed", "fixed_imbalance", "published", "published_imbalance"])
+
+
 def collect(args) -> None:
-    """Write `results.csv`, with the published values next to every point that has one."""
+    """Write `results.csv` and `density.csv`, with the published values next to every point that has one."""
     published = {}
     for r in ex.read_rows(HERE / "published.csv"):
         # The horizontal axis of the flux figure is half the coupling of the Hamiltonian, see README.md.
@@ -180,6 +244,8 @@ def collect(args) -> None:
         "reference",
     ]
     rows = [json.loads(p.read_text()) for p in args.data.glob("*.json")]
+    collect_density([r for r in rows if r["model"] == "finite_density"], args.data)
+    rows = [r for r in rows if r["model"] != "finite_density"]
     table = []
     for r in sorted(rows, key=lambda r: (r["model"], r["L"], r["maps"], r["g2"], r["degree"], r["seed"])):
         observable, sources = references[r["model"]]
@@ -193,9 +259,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(required=True)
     r = commands.add_parser("run")
-    r.add_argument("model", choices=("pure_gauge", "two_flavors"))
+    r.add_argument("model", choices=("pure_gauge", "two_flavors", "finite_density"))
     r.add_argument("--g2", type=float, required=True)
     r.add_argument("--L", type=int, default=8)
+    r.add_argument("--mass", type=float, default=0.0, help="staggered mass")
+    density = r.add_mutually_exclusive_group()
+    density.add_argument("--mu", type=float, default=0.0, help="finite_density: difference of the chemical potentials")
+    density.add_argument("--imbalance", type=int, choices=range(0, 9, 2), help="finite_density: fixed N_1 - N_2")
     r.add_argument("--degree", type=int, default=6, help="degree of the polynomial of the hopping matrix")
     r.add_argument("--maps", action="store_true", help="add gauge-equivariant maps of the links")
     r.add_argument("--mixed-above", type=float, default=0.4, help="g2 from which half of the chains start at random")
@@ -215,5 +285,14 @@ if __name__ == "__main__":
     c.add_argument("data", type=Path)
     c.set_defaults(call=collect)
     args = parser.parse_args()
+    if args.call is run:
+        if (args.model == "finite_density") != bool(args.mu or args.imbalance is not None):
+            parser.error("finite_density needs --mu or --imbalance, and the other models have neither")
+        if args.mass and args.model != "finite_density":
+            parser.error("only finite_density has a mass")
+        if args.imbalance is not None and (args.L % 2 or args.imbalance >= args.L**2):
+            parser.error("a fixed imbalance needs an even L and at least one fermion of each species")
+        if (args.imbalance or 0) > 4 and args.L % 4:
+            parser.error("an imbalance above 4 needs L divisible by 4")
     with jax.enable_x64():
         args.call(args)

@@ -126,6 +126,8 @@ The weight of the links does not contain the fermions, so sweeps are cheap: move
 
 The orbitals are a polynomial of the covariant hopping matrix applied to the strong-coupling state. Gauss's law therefore holds exactly, and no matrix is diagonalized. The states are close to those of [arXiv:2304.05916](https://arxiv.org/abs/2304.05916), with rotation angles that depend on the energy of a level instead of one parameter per pair of levels. `H.densities` returns the energy by terms.
 
+`GaugeMatter(..., canted=True)` puts two species into one determinant that mixes them, for different chemical potentials. It fixes only the mean of $N_1-N_2$. In compact QED at finite density its energy is lower than that of our two determinants with fixed numbers ([`benchmarks/compact_qed`](benchmarks/compact_qed/)).
+
 `GaugeMatter(..., backflow=Smearing(), dressing=Smearing())` replaces the links by a gauge-equivariant network of the links, in the hopping matrix of the fermions and in the loops of $\Psi_G$. Such networks come from the sampling of lattice actions. Gauss's law stays exact. Any class with the two methods of `mcgaussianx.gauge.LinkMap` works, if it is smooth in the links.
 
 ## Local updates without diagonalization

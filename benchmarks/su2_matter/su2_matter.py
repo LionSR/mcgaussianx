@@ -100,7 +100,7 @@ def run(args) -> None:
     chains = start(state, len(history), 2 * args.warmup)
 
     def observe(state, links):
-        terms = {k: jnp.sum(v) for k, v in H.densities(state, links).items()}
+        terms = {k: jnp.sum(v) for k, v in H.densities(state, links).items() if k != "chemical"}
         total = sum(terms.values())
         slope = jax.grad(lambda s: state.control.log_psi(state.control.params, lattice.group.displace(links, s)))
         electric = args.g2 / 2 * jnp.sum(slope(jnp.zeros((lattice.n_links, 3))) ** 2)

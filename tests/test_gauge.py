@@ -219,18 +219,44 @@ def test_moves_between_flux_sectors():
     assert abs(cold.mean - hot.mean) < 4 * np.hypot(cold.error, hot.error)
 
 
+@pytest.mark.parametrize("canted", [False, True])
 @pytest.mark.parametrize("group", [U1(), SU2()], ids=["U1", "SU2"])
-def test_electric_energy_with_and_without_low_rank(group):
+def test_electric_energy_with_and_without_low_rank(group, canted):
     """The formula for one moving block agrees with derivatives of all orbitals, for two different states."""
     from mcgaussianx.gauge import electric
 
     lattice = GaugeLattice((2, 4), group=group)
     odd, even = (tuple(int(x) for x in np.flatnonzero(lattice.signs == s)) for s in (-1, 1))
-    matter = GaugeMatter(lattice, (odd, even), degree=5)
+    matter = GaugeMatter(lattice, (odd, even), degree=5, canted=canted)
     keys = jax.random.split(jax.random.key(3))
-    draw = lambda key: matter.state(hopping=0.0).params | {"g": jax.random.normal(key, (2, 6), complex)}
+    draw = lambda key: (
+        matter.state(hopping=0.0, cant=0.3).params
+        | {"g": jax.random.normal(key, (2, 2, 6) if canted else (2, 6), complex)}
+    )
     bra, ket = (dataclasses.replace(matter.state(), params=draw(key)) for key in keys)
     theta = lattice.random(jax.random.key(4), (1,))[0]
     for a, b in ((bra, ket), (ket, ket)):
         low_rank, dense = (jax.jit(f)(a, b, theta) for f in (electric._local, electric._dense))
         jax.tree.map(lambda x, y: np.testing.assert_allclose(x, y, atol=1e-10), low_rank, dense)
+
+
+@pytest.mark.parametrize("group", [U1(), SU2()], ids=["U1", "SU2"])
+def test_canted_states_contain_the_others_and_keep_the_gauge_symmetry(group):
+    lattice = GaugeLattice((2, 4), group=group)
+    sublattices = tuple(tuple(int(x) for x in np.flatnonzero(lattice.signs == s)) for s in (1, -1))
+    H = KogutSusskind(lattice, *(jnp.asarray(v) for v in (0.7, 1.1, 1.0, 0.2)), jnp.array([-0.5, 0.5]))
+    plain, canted = (GaugeMatter(lattice, sublattices, 3, canted=c).state(cant=0.2) for c in (False, True))
+    theta = lattice.random(jax.random.key(1))
+
+    polynomials = jax.random.normal(jax.random.key(2), (2, 4))
+    one = dataclasses.replace(plain, params=plain.params | {"g": polynomials})
+    two = dataclasses.replace(canted, params=canted.params | {"g": jnp.eye(2)[:, :, None] * polynomials})
+    jax.tree.map(
+        lambda x, y: np.testing.assert_allclose(x, y, atol=1e-10), H.densities(one, theta), H.densities(two, theta)
+    )
+
+    mixed = dataclasses.replace(canted, params=canted.params | {"g": jax.random.normal(jax.random.key(3), (2, 2, 4))})
+    g = group.random(jax.random.key(4), (lattice.n_sites,))
+    i, j = lattice.links.T
+    moved = group.multiply(group.multiply(g[i], theta), group.inverse(g[j]))
+    np.testing.assert_allclose(H.local(mixed, moved), H.local(mixed, theta), rtol=1e-9)
