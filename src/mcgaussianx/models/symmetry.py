@@ -61,4 +61,5 @@ class SymmetryProjected(Model):
         odd = jnp.einsum("agi,gij,agj->ag", n, crossed, n) % 2
         logs = self.model._log_value(params, images.reshape(-1, x.shape[1])).reshape(odd.shape)
         signs = jnp.where(odd == 1, -1, 1) * np.asarray(self.characters)
-        return logsumexp(logs, b=signs, axis=1)
+        # The sum can be negative even if every amplitude of the model is positive and given by a real logarithm.
+        return logsumexp(logs.astype(jnp.result_type(logs, 1j)), b=signs, axis=1)

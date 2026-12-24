@@ -173,6 +173,20 @@ def test_symmetry_projection_of_a_determinant():
         models.SymmetryProjected.from_generators(model, [(np.arange(2 * n), -1)])
 
 
+def test_symmetry_projection_of_a_positive_function():
+    """Real logarithms of the model become complex where the projected amplitude is negative."""
+
+    class Positive(models.Model):
+        def init(self, rngs, x, **_):
+            return {"params": {}}
+
+        def _log_value(self, params, x):
+            return jnp.log(x @ jnp.array([1.0, 2.0]))
+
+    projected = models.SymmetryProjected.from_generators(Positive(), [([1, 0], -1)])
+    np.testing.assert_allclose(jnp.exp(projected.apply({"params": {}}, jnp.eye(2))), [-1, 1], atol=1e-14)
+
+
 def rotated():
     B = 0.4 * np.random.default_rng(3).normal(size=(6, 6, 6))
     return ng.vqs.NonGaussian(slater(float), ng.transformations.SpinControlledRotation(B_k=jnp.asarray(B)))
