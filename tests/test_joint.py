@@ -1,5 +1,6 @@
 """Both registers sampled, against Wick's theorem for the register that was traced before."""
 
+import dataclasses
 import itertools
 
 import jax
@@ -10,7 +11,7 @@ from gaussianx.operator.local import local_value
 from gaussianx.vqs.conditional import Amplitude, Conditional, FermiGibbs, PairTarget
 
 import mcgaussianx as mc
-from mcgaussianx.gauge import SU2, U1, GaugeLattice, GaugeMatter, KogutSusskind
+from mcgaussianx.gauge import SU2, U1, GaugeBackflow, GaugeLattice, GaugeMatter, KogutSusskind
 
 
 @pytest.fixture(autouse=True)
@@ -42,6 +43,45 @@ def test_mean_over_occupations_is_wicks_theorem(group):
     np.testing.assert_allclose(jnp.sum(weight), jnp.exp(state.log_probability(theta)), rtol=1e-12)
     mean = weight @ local_value(H.sampled(), joint, x) / jnp.sum(weight)
     np.testing.assert_allclose(mean, H.local(state, theta), rtol=1e-10)
+
+
+@pytest.mark.parametrize(
+    ("group", "occupied", "canted"),
+    [(U1(), ((1, 2), (0, 3)), False), (U1(), ((1, 2), (0, 3)), True), (SU2(), ((1, 2),), False)],
+    ids=["U1", "U1 canted", "SU2"],
+)
+def test_backflow_starts_at_the_traced_state_and_keeps_the_gauge_symmetry(group, occupied, canted):
+    """Norm and energy at fixed links, summed over all occupations. A gauge transformation mixes the colors."""
+    lattice = GaugeLattice((2, 2), group=group)
+    H = KogutSusskind(lattice, *map(jnp.asarray, (0.7, 1.1, 0.8, 0.3)), jnp.zeros(len(occupied)))
+    traced = GaugeMatter(lattice, occupied, degree=2, canted=canted).state(hopping=0.7, flux=0.4)
+    state = GaugeBackflow(traced.matter, width=4).state(traced)
+    theta = lattice.random(jax.random.key(3))
+    if canted or len(occupied) == 1:
+        n = occupations(8, 4)
+    else:
+        n = jnp.asarray([jnp.concatenate(rows) for rows in itertools.product(occupations(4, 2), repeat=2)])
+
+    @jax.jit
+    def norm_and_energy(state, theta):
+        x = {"link": jnp.tile(theta, (len(n), *[1] * theta.ndim)), "fermion": n}
+        weight = jnp.exp(jax.vmap(state.log_probability)(x))
+        return jnp.sum(weight), weight @ local_value(H.sampled(), state, x) / jnp.sum(weight)
+
+    log_weight = traced.log_probability(theta)
+    norm, energy = norm_and_energy(state, theta)
+    np.testing.assert_allclose(norm, jnp.exp(log_weight), rtol=1e-12)
+    np.testing.assert_allclose(energy, H.local(traced, theta), rtol=1e-10)
+
+    network = state.params["network"]
+    out = 0.1 * jax.random.normal(jax.random.key(4), network["out"].shape)
+    state = dataclasses.replace(state, params=state.params | {"network": network | {"out": out}})
+    g = group.random(jax.random.key(5), (lattice.n_sites,))
+    i, j = lattice.links.T
+    moved = group.multiply(group.multiply(g[i], theta), group.inverse(g[j]))
+    norm, energy = norm_and_energy(state, theta)
+    assert abs(jnp.log(norm) - log_weight) > 0.1  # the network has an effect
+    np.testing.assert_allclose(norm_and_energy(state, moved), (norm, energy), rtol=1e-9)
 
 
 def gaussian(width, x):

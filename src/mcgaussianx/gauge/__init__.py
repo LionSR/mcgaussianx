@@ -13,10 +13,11 @@ and Cirac (arXiv:2304.05916, Eq. 16), which has an independent angle for every p
 $\pm\lambda_i(\theta)$. Here the angle is a function of $\lambda_i(\theta)$, and $h(\theta)$ is not diagonalized.
 
 The parts are independent of each other: `groups` holds the algebra of one link, `lattice` the geometry,
-`maps` gauge-equivariant functions of the links, `matter` the wavefunctions, `electric` their
-derivatives along the links and `hamiltonian` the energy.
+`maps` gauge-equivariant functions of the links, `matter` the wavefunctions, `backflow` orbitals that also depend
+on the occupations, `electric` derivatives along the links and `hamiltonian` the energy.
 """
 
+from .backflow import GaugeBackflow
 from .electric import laplacian
 from .groups import SU2, U1
 from .hamiltonian import KogutSusskind
@@ -27,6 +28,7 @@ from .matter import GaugeMatter, covariant_orbitals
 __all__ = [
     "SU2",
     "U1",
+    "GaugeBackflow",
     "GaugeLattice",
     "GaugeMatter",
     "Identity",

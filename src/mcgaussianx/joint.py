@@ -14,6 +14,7 @@ hopping amplitudes depend on the other fields. Without the factor, the mean of t
 is the value from Wick's theorem, so trace the register whenever it is Gaussian: that has less noise.
 """
 
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -118,12 +119,16 @@ class _SampledHopping:
     bonds: Array
     amplitude: Callable = field(metadata={"static": True})
     on: str = field(metadata={"static": True})
+    open_bonds: int = field(metadata={"static": True})
+    """Largest number of bonds that a particle can cross in one configuration."""
 
     def local(self, state: Any, c: dict) -> Array:
         """Local value at `c`. Only the occupations are batched, so orbitals that depend on the rest are built once."""
         moved, elements = Hopping(self.amplitude(self.params, c), self.bonds).connected(c[self.on])
-        ratios = jax.vmap(lambda n: kernel_ratio(state, {**c, self.on: n}, c))(moved)
-        return jnp.sum(elements * ratios)
+        i, j = c[self.on][self.bonds.T].astype(bool)
+        first = jnp.argsort(~(i & ~j))[: self.open_bonds]
+        ratios = jax.vmap(lambda n: kernel_ratio(state, {**c, self.on: n}, c))(moved[first])
+        return jnp.sum(elements[first] * ratios)
 
 
 def hopping(
@@ -134,4 +139,7 @@ def hopping(
     `amplitude(params, configuration)` returns one $t_{ij}$ per bond, which may depend on the other fields: a
     Peierls phase, or the coordinate of a phonon. List both directions of every bond.
     """
-    return _SampledHopping(params, jnp.asarray(bonds), amplitude, on)
+    rows = Counter(map(tuple, np.asarray(bonds).tolist()))
+    # A particle can cross a pair of modes in at most one direction.
+    open_bonds = sum(max(rows[i, j], rows[j, i]) for i, j in {tuple(sorted(row)) for row in rows})
+    return _SampledHopping(params, jnp.asarray(bonds), amplitude, on, open_bonds)

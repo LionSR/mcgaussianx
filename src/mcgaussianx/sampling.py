@@ -83,6 +83,12 @@ def _positions(state: Any, x: Any) -> Any:
     return x
 
 
+def observed(observe: Callable, state: Any, x: Any, chunk: int | None) -> Any:
+    """`observe` for a batch of configurations, `chunk` of them at a time."""
+    one = partial(observe, state)
+    return jax.vmap(one)(x) if chunk is None else jax.lax.map(one, x, batch_size=chunk)
+
+
 def _warn_of_drift(chains: Chains) -> None:
     """Rounding errors stay far below 0.1; a larger drift means that the updates used wrong weights."""
     if not isinstance(chains.drift, jax.core.Tracer) and not chains.drift < 0.1:
@@ -171,19 +177,23 @@ class Metropolis:
         *,
         thin: int = 1,
         observe: Callable[[Any, Any], Any] = _positions,
+        chunk: int | None = None,
     ) -> tuple[Chains, Any]:
         """Return the advanced chains and `observe(state, x)` after every `thin` sweeps.
 
         The results have the leading axes `(chain, draw)`. By default they are the
         configurations; observing a few numbers instead saves memory. The probability of the
         present positions is evaluated anew, so `state` may differ from the previous call.
+        `chunk` chains are observed at a time, which bounds the memory.
         """
-        chains, values = self._run(state, chains, draws, thin, observe)
+        chains, values = self._run(state, chains, draws, thin, observe, chunk)
         _warn_of_drift(chains)
         return chains, values
 
-    @partial(jax.jit, static_argnames=("self", "draws", "thin", "observe"))
-    def _run(self, state: Any, chains: Chains, draws: int, thin: int, observe: Callable) -> tuple[Chains, Any]:
+    @partial(jax.jit, static_argnames=("self", "draws", "thin", "observe", "chunk"))
+    def _run(
+        self, state: Any, chains: Chains, draws: int, thin: int, observe: Callable, chunk: int | None
+    ) -> tuple[Chains, Any]:
         key, start = jax.random.split(chains.key)
 
         def sweep(carry, k):
@@ -192,7 +202,7 @@ class Metropolis:
 
         def draw(carry, k):
             carry, rates = jax.lax.scan(sweep, carry, jax.random.split(k, thin))
-            return carry, (jax.vmap(observe, (None, 0))(state, carry[0]), rates)
+            return carry, (observed(observe, state, carry[0], chunk), rates)
 
         carry = chains.x, jax.vmap(state.log_probability)(chains.x)
         (x, log_p), (values, rates) = jax.lax.scan(draw, carry, jax.random.split(start, draws))
@@ -218,7 +228,7 @@ class Independent:
         """Nothing to tune."""
         return chains
 
-    @partial(jax.jit, static_argnames=("self", "draws", "thin", "observe"))
+    @partial(jax.jit, static_argnames=("self", "draws", "thin", "observe", "chunk"))
     def run(
         self,
         state: Any,
@@ -227,13 +237,14 @@ class Independent:
         *,
         thin: int = 1,
         observe: Callable[[Any, Any], Any] = _positions,
+        chunk: int | None = None,
     ) -> tuple[Chains, Any]:
-        """Return `observe(state, x)` of new samples with the leading axes `(chain, draw)`."""
+        """Return `observe(state, x)` of new samples with the leading axes `(chain, draw)`. `chunk` samples are observed at a time."""
         key, start = jax.random.split(chains.key)
 
         def draw(_, k):
             x = jax.vmap(state.sample)(jax.random.split(k, self.n_chains))
-            return None, jax.vmap(observe, (None, 0))(state, x)
+            return None, observed(observe, state, x, chunk)
 
         _, values = jax.lax.scan(draw, None, jax.random.split(start, draws))
         return chains._replace(key=key), jax.tree.map(lambda v: jnp.swapaxes(v, 0, 1), values)

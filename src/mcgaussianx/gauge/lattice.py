@@ -95,6 +95,17 @@ class GaugeLattice:
         lines = [self.group.trace(reduce(self.group.multiply, [theta[k] for k in line])) for line in self._tables[2]]
         return jnp.stack(lines) if lines else jnp.zeros(0, theta.dtype)
 
+    def lines_through(self, theta: Array) -> Array:
+        """Traces of the closed lines along the two axes through every site, of shape `(2, n_sites)`."""
+        if not self.periodic:
+            raise ValueError("Closed straight lines need a periodic lattice.")
+        grid = theta.reshape(2, *self.shape, *self.group.link_shape)
+        lines = []
+        for axis in (0, 1):
+            trace = self.group.trace(reduce(self.group.multiply, jnp.moveaxis(grid[axis], axis, 0)))
+            lines.append(jnp.broadcast_to(jnp.expand_dims(trace, axis), self.shape).ravel())
+        return jnp.stack(lines)
+
     @cached_property
     def cuts(self) -> np.ndarray:
         """Two sets of links, as rows of zeros and ones, that close around the torus.
@@ -141,10 +152,16 @@ class GaugeLattice:
         rows = np.array([row + [(0, 0, 0)] * (width - len(row)) for row in table])
         return rows[..., 0], rows[..., 1], rows[..., 2]
 
-    def hop(self, theta: Array) -> Callable[[Array], Array]:
-        """The map `v -> hopping(theta) @ v` for a matrix `v`, without the zeros of `hopping`."""
+    def hop(self, theta: Array, amplitudes: Array | None = None) -> Callable[[Array], Array]:
+        """The map `v -> hopping(theta) @ v` for a matrix `v`, without the zeros of `hopping`.
+
+        `amplitudes` multiplies every link by a number, and the opposite direction by its conjugate.
+        """
         site, link, sign = self._neighbours
-        U, sign, c = self.group.matrix(theta)[link], sign[..., None, None], self.group.colors
+        U = self.group.matrix(theta)
+        if amplitudes is not None:
+            U = U * amplitudes[:, None, None]
+        U, sign, c = U[link], sign[..., None, None], self.group.colors
         U = jnp.where(sign == 0, 0, jnp.where(sign > 0, U, U.conj().mT))
 
         def apply(v):
