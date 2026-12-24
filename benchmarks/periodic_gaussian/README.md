@@ -13,14 +13,14 @@ The state is a Gaussian in the electric basis, made periodic by a sum over integ
 ## Ground states
 
 - **One plaquette.** The largest relative error of the energy is 0.55%, at $g^2=0.7$. The paper states about 0.5% near the same coupling.
-- **Energy on 8×8.** The energies agree with those of the same states in the later paper [arXiv:2304.05916](https://arxiv.org/abs/2304.05916) within 0.05% at all 39 common couplings.
+- **Energy on 8×8.** The energies agree with those of the same states in the released data of the later paper [arXiv:2304.05916](https://arxiv.org/abs/2304.05916) within 0.05% at all 39 common couplings. Those data are not stored here.
 - **Infinite lattice.** The energies per plaquette agree with the published ones within 0.0002 for $g^2\le0.6$ and $g^2\ge1.7$, and within 0.0032 between them. The paper does not state the sizes of the fit for $g^2=0.8$ and 0.9 apart from the largest, 14; we use 10, 12 and 14.
 
 ### String tension
 
 The paper fits the static potential on 8×8 with $V(d)=\sigma d+bV_\mathrm{Coul}(d)$, and the Wilson loops with $\ln W=c-\sigma R_1R_2-2a(R_1+R_2)$ for sides up to half the lattice that differ by at most one. We take $V_\mathrm{Coul}=2E_C/g^2$ with the Coulomb energy $E_C$ of its appendix. This choice gives the stated $\sigma=1.001$ and $b=0.146$ from the published points at $g^2=2$. At $g^2=0.5$ our Wilson loops give $\sigma=0.0128$, $a=0.132$ and $c=0.349$, and the paper states 0.013, 0.132 and 0.349.
 
-**The tension that the paper uses is reproduced: from the Wilson loops up to $g^2=1.4$ within 4%, apart from 7% at 0.9, and from the static potential above, within 4% from $g^2=1.7$ on and within 8% at 1.5 and 1.6.**
+**The fits of the paper are reproduced: from the Wilson loops up to $g^2=1.4$ within 4%, apart from 7% at 0.9, and from the static potential above, within 4% from $g^2=1.7$ on and within about 8% at 1.5 and 1.6.** The two methods do not agree with each other in the crossover, and the tension from the loops is not converged there, as explained below.
 
 Selected couplings; `data/ground_states.csv` has all:
 
@@ -39,14 +39,15 @@ Selected couplings; `data/ground_states.csv` has all:
 | 3 | 1.491, 1.488, 1.489 | 1.482 | 1.552, 1.557, 1.547 | 1.491 |
 | 4 | 1.992 | 1.989 | 1.874 | 2.009 |
 
-Several values are three seeds.
+Several values are three seeds. At $g^2=0.7$ the potential comes from an enumerated list, so the seeds agree exactly.
 
-- **Large loops need their own samples.** The mean of a large loop comes from heights near half the loop, which are rare in the state itself. A sample of the state then gives values that are too small, or dominated by a few configurations. An earlier version of this record did that and found tensions up to 37% too high in the crossover. `log_wilson_loop` integrates the logarithm of the norm over the offsets instead, with chains for every offset. Its errors of $\ln W$ are at most 0.035.
-- **Potential.** For $1\le g^2\le1.6$ our tension is 4% to 13% higher than the published one. The difference falls to 3% at $g^2=2$ and below 0.5% from 3.3 on. At $g^2=2$ the potential at distances 1 to 4 is 1.054, 2.125, 3.163 and 4.190 for the first seed, and the published one is 1.055, 2.127, 3.149 and 4.147. At $g^2=0.7$ and 0.8 the published values are 3 to 12 times ours; the paper does not use them.
+- **Large loops need their own samples.** The mean of a large loop comes from heights near half the loop, which are rare in the state itself. A sample of the state then gives values that are too small, or dominated by a few configurations. An earlier version of this record did that and found tensions up to 37% too high in the crossover. `log_wilson_loop` integrates the logarithm of the norm over the offsets instead, with chains for every offset. Its errors of $\ln W$ are at most 0.039. An independent program that shifts the plaquettes of the loop one after another gave the same $\ln W$ within 1.5 standard errors at $g^2=0.9$, 1.2 and 4.
+- **The tension from the loops depends on the range of the fit.** At $g^2=0.9$ on 14×14 it is 0.36, 0.33, 0.28 and 0.23 for loops with sides up to 4, 5, 6 and 7, and at 1.2 on 8×8 it is 0.64 and 0.46 for sides up to 3 and 4. The residuals at 0.9 reach 0.28 in $\ln W$, about ten times the largest error, so an area and a perimeter do not describe these loops. The table compares the same fit of the same loops. It does not give a converged tension, nor does the law below.
+- **Potential.** The energies with charges have a statistical error of 0.01 to 0.03, which gives an error of the tension of the same size for a single seed. For $1\le g^2\le1.6$ our tension is 4% to 13% higher than the published one. The difference falls to 3% at $g^2=2$ and below 0.5% from 3.3 on. At $g^2=2$ the potential at distances 1 to 4 is 1.054, 2.125, 3.163 and 4.190 for the first seed, and the published one is 1.055, 2.127, 3.149 and 4.147. At $g^2=0.7$ and 0.8 the published values are 3 to 12 times ours; the paper does not use them.
 - **Wilson loops, $g^2\ge1.5$.** The two calculations differ by 4% to 16%, mostly with a lower value here, and by 7% at $g^2=4$. The published values are not smooth in $g^2$, and the paper uses the potential here. We do not know the cause.
 - **Weak-coupling law.** The paper fits $\sigma=c\sqrt{g^2/\pi^2}\,e^{-\nu_0\pi^2/g^2}$ to the Wilson loops for $0.5\le g^2\le0.9$ and finds $c=23.53$ and $\nu_0=0.318$. Our three seeds give $\nu_0=0.323$ to 0.324 and $c=25.7$ to 25.9. The theoretical value of $\nu_0$ is 0.321. The same fit to the published points gives 23.52 and 0.318.
-- **Charges.** Next to a string, whole columns of heights matter, which a list of configurations with three excited heights lacks. Minimizing the energy of such a list makes them likely. States with charges therefore always use samples, whose moves include rows and columns.
-- **Convergence.** The parameters come from samples for $0.7\le g^2<3.3$, and with charges from 0.7 on. The column `largest_force` then holds their relative scatter, up to 0.17 for the least important ones.
+- **Charges.** Next to a string, whole columns of heights matter, which a list of configurations with three excited heights lacks. Minimizing the energy of such a list makes them likely. States with charges therefore use samples, whose moves include rows and columns, or windings for $g^2\le0.7$.
+- **Convergence.** Without charges, the parameters come from windings at weak coupling, from samples in the crossover, on 8×8 for $0.8\le g^2\le2.5$, and from enumerated heights above. At $g^2=0.7$ only the lattices from 16×16 on need samples. With charges, samples are used from 0.8 on. For samples the column `largest_force` holds their relative scatter, up to 0.17 for the least important ones.
 
 ## Quenches without charges
 
@@ -71,18 +72,19 @@ Charges at distance 4 on 8×8, $g^2$ from 4 to 0.5. The first column gives the r
 |---|---|---|
 | field on the string, $t=0$ | 0.995 | 0.996 |
 | Wilson loop 1×1, $t=0$ | 0.026 | 0.027 |
-| field on the string, $t=0.1$ | 0.883 to 0.889 | 0.867 |
+| field on the string, $t=0.1$ | 0.883 to 0.890 | 0.867 |
 | field on the string, $t=0.2$ | 0.660 to 0.667 | 0.595 |
 | field on the string, $t\ge1$ | 0.322 | 0.322 |
 | Wilson loop 1×1, $t=1.5$ | 0.719 to 0.720 | 0.728 |
 | Wilson loop 1×1, $t=4$ | 0.372 to 0.377 | 0.406 |
 
-The ground state agrees with the paper, the string dissolves, and the field reaches the Coulomb value in both. **Between them the curves differ.** Our field falls later and is higher by up to 0.08 near $t=0.2$, and our Wilson loop is lower by up to 0.034 near $t=4$. The run with four times the samples agrees with the others within 0.007 in the field and 0.005 in the loop, so noise of our samples does not explain the difference. We do not know the cause. Our energy varies by about 0.1%, and the paper states about 1% for this quench.
+The ground state agrees with the paper, the string dissolves, and the field reaches the Coulomb value in both. **Between them the curves differ.** Our field falls later and is higher by up to 0.08 near $t=0.2$, and our Wilson loop is lower by up to 0.034 near $t=4$. The run with four times the samples agrees with the others within 0.007 in the field and 0.005 in the loop, so noise of our samples does not explain the difference. An independent program with another sampler and its own integration agrees with our field within 0.009 up to $t=0.25$, where the difference to the paper is largest; later times were not checked in this way. Our energy varies by about 0.1%, and the paper states about 1% for this quench. Earlier runs of ours with looser limits, not stored here, also had a drift of 1% and a field lower by up to 0.2. This suggests the error of the sum in the paper as the cause, but it is no proof.
 
 ## Not done
 
 - The comparison of the ground state on 3×3 with exact $\mathbb Z_3$ energies, and the variance of the electric field.
 - The maps of the electric field after the quench with charges.
+- The quenches without charges on 10×10 and 12×12 were computed before the moves of rows and columns were added to the sampler, so the commands reproduce them only within the statistical error.
 - Only the couplings 0.7, 0.8, 0.9, 1, 1.2, 1.5, 2, 2.5 and 3 have three seeds. The others that need samples have one.
 
 ## Commands
