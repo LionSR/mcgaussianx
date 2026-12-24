@@ -1,0 +1,33 @@
+{
+ "model": "two_flavors",
+ "L": 8,
+ "g2": 1.0,
+ "degree": 6,
+ "maps": false,
+ "backflow": true,
+ "smaller": 4,
+ "steps": 900,
+ "step": 0.1,
+ "chains": 512,
+ "seed": 0,
+ "mixed_start": true,
+ "cos": -0.5503250597193201,
+ "cos_error": 0.0010309868699448954,
+ "cos_rhat": 1.0182163627221081,
+ "energy": -186.47489073420485,
+ "energy_error": 0.0178132567434564,
+ "energy_rhat": 0.9947858383177023,
+ "imaginary": -0.006352198136260658,
+ "imaginary_error": 0.014759030515540453,
+ "imaginary_rhat": 1.0026886033374172,
+ "variance": 2.1914431449578196,
+ "drift_of_energy": 0.008187677981197794,
+ "acceptance": [
+  0.75,
+  0.441,
+  0.732,
+  0.375,
+  0.698
+ ],
+ "seconds": 5648.0
+}
