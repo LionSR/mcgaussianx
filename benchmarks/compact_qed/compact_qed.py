@@ -31,6 +31,7 @@ import optax
 from gaussianx import experiment as ex
 
 import mcgaussianx as mc
+from mcgaussianx import gauge
 from mcgaussianx.gauge import GaugeBackflow, GaugeLattice, GaugeMatter, KogutSusskind, Smearing
 
 HERE = Path(__file__).parent
@@ -63,20 +64,12 @@ def problem(args) -> tuple[GaugeLattice, KogutSusskind, GaugeMatter, float]:
     return lattice, H, GaugeMatter(lattice, occupied, degree, canted=canted, **maps), magnetic
 
 
-def ordered(lattice: GaugeLattice, magnetic: float) -> jax.Array:
-    """Links with flux 0 or pi through every plaquette, whichever lowers the magnetic energy."""
-    links = np.zeros(lattice.n_links)
-    if magnetic < 0:
-        row = lattice.links[lattice.n_sites :, 0] // lattice.shape[1]
-        links[lattice.n_sites :] = np.pi * (row % 2)
-    return jnp.asarray(links)
-
-
 def link_moves(lattice: GaugeLattice, on: str | None = None) -> list[mc.Block]:
     """Single links, closed lines around the torus, and sectors of the flux."""
+    local, center = gauge.link_moves(lattice)
     return [
-        mc.Block(mc.translate(period=PERIOD, single=True), on, repeat=2 * lattice.n_links),
-        mc.Block(mc.shift(lattice.cuts, 1.0, period=PERIOD), on, repeat=4),
+        mc.Block(local, on, repeat=2 * lattice.n_links),
+        mc.Block(center, on, repeat=4),
         mc.Block(mc.shift(lattice.flux_quanta, period=PERIOD), on, repeat=8),
     ]
 
@@ -90,13 +83,12 @@ def sample_fermions(args, lattice, H, matter, state, links, network=None):
     if network is not None:
         joint = copy.replace(joint, params=joint.params | {"network": network})
     terms, n = H.sampled(), lattice.n_sites
-    pairs = np.unique(np.sort(lattice.links, axis=1), axis=0)
     moves = link_moves(lattice, "link")
     if args.L > 2:
         # Every proposal costs a determinant, so most of the links move together.
         together = mc.Block(mc.hamiltonian(0.05, steps=8, period=PERIOD), "link", repeat=2)
         moves = [together, *(copy.replace(m, repeat=r) for m, r in zip(moves, (4, 2, 2), strict=True))]
-    hops = mc.Block(mc.exchange(np.concatenate((pairs, pairs + n))), "fermion", repeat=2 * n)
+    hops = mc.Block(mc.exchange(lattice.exchanges(species=2)), "fermion", repeat=2 * n)
     sampler = mc.Metropolis([*moves, hops])
     occupied = np.concatenate([np.isin(np.arange(n), rows) for rows in matter.occupied]).astype(int)
     x = {"link": links, "fermion": jnp.tile(jnp.asarray(occupied), (len(links), 1))}
@@ -134,7 +126,7 @@ def trace_fermions(args):
     state = matter.state(hopping=min(1.0, 1 / args.g2), flux=float(flux), cant=0.05)
     sampler = mc.Metropolis(link_moves(lattice))
     key = jax.random.key(args.seed)
-    x = jnp.tile(ordered(lattice, magnetic), (args.chains, 1))
+    x = jnp.tile(lattice.uniform(int(np.sign(magnetic))), (args.chains, 1))
     mixed = args.g2 >= args.mixed_above
     if mixed:
         x = x.at[args.chains // 2 :].set(lattice.random(key, (args.chains - args.chains // 2,)))

@@ -1,4 +1,4 @@
-r"""U(1) and SU(2) lattice gauge theory with dynamical fermions, in the basis of the links.
+r"""U(1), SU(2) and SU(3) lattice gauge theory with dynamical fermions, in the basis of the links.
 
 A state is $|\Psi\rangle=\int d\theta\,\Psi_G(\theta)\,|\theta\rangle\otimes|\Psi_F(\theta)\rangle$ with a function of closed loops
 $\Psi_G$ and Slater determinants $\Psi_F(\theta)$. The links $\theta$ are sampled without truncation and the
@@ -14,19 +14,23 @@ $\pm\lambda_i(\theta)$. Here the angle is a function of $\lambda_i(\theta)$, and
 
 The parts are independent of each other: `groups` holds the algebra of one link, `lattice` the geometry,
 `maps` gauge-equivariant functions of the links, `matter` the wavefunctions, `backflow` orbitals that also depend
-on the occupations, `electric` derivatives along the links and `hamiltonian` the energy.
+on the occupations, `electric` derivatives along the links, `moves` updates of the links, `hamiltonian` the energy and `observables`
+correlations of the fermions.
 """
 
 from .backflow import GaugeBackflow
 from .electric import laplacian
-from .groups import SU2, U1
+from .groups import SU2, SU3, U1
 from .hamiltonian import KogutSusskind
 from .lattice import GaugeLattice
 from .maps import Identity, LinkMap, Smearing
 from .matter import GaugeMatter, covariant_orbitals
+from .moves import link_moves, rotate, twist
+from .observables import color_charge, mesons, one_body, structure_factor
 
 __all__ = [
     "SU2",
+    "SU3",
     "U1",
     "GaugeBackflow",
     "GaugeLattice",
@@ -35,6 +39,13 @@ __all__ = [
     "KogutSusskind",
     "LinkMap",
     "Smearing",
+    "color_charge",
     "covariant_orbitals",
     "laplacian",
+    "link_moves",
+    "mesons",
+    "one_body",
+    "rotate",
+    "structure_factor",
+    "twist",
 ]

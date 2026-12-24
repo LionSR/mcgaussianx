@@ -1,4 +1,4 @@
-"""U(1) and SU(2) gauge theory with fermions against exact energies, and gauge invariance on a torus."""
+"""U(1), SU(2) and SU(3) gauge theory with fermions against exact energies, and gauge invariance on a torus."""
 
 import dataclasses
 import itertools
@@ -13,7 +13,21 @@ from gaussianx.operator.local import Kinetic
 from scipy.sparse.linalg import eigsh
 
 import mcgaussianx as mc
-from mcgaussianx.gauge import SU2, U1, GaugeLattice, GaugeMatter, KogutSusskind, Smearing
+from mcgaussianx.gauge import (
+    SU2,
+    SU3,
+    U1,
+    GaugeLattice,
+    GaugeMatter,
+    KogutSusskind,
+    Smearing,
+    color_charge,
+    mesons,
+    one_body,
+    rotate,
+    structure_factor,
+    twist,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -107,28 +121,39 @@ def test_gauge_invariance_and_gauss_law_on_a_torus():
     assert abs(density - static).max() > 1e-3
 
 
-def test_su2_meson_on_one_link():
-    """Two sites with two colors, where the amplitudes of a full site, a meson and the other full site are known."""
-    lattice = GaugeLattice((2, 1), periodic=False, group=SU2())
+@pytest.mark.parametrize(("group", "casimir"), [(SU2(), 3 / 4), (SU3(), 4 / 3)], ids=["SU2", "SU3"])
+def test_quarks_on_one_link(group, casimir):
+    """Two sites, where every color hops independently and the link is neutral if none or all of them did."""
+    lattice, colors = GaugeLattice((2, 1), periodic=False, group=group), group.colors
     state = GaugeMatter(lattice, ((1,),), degree=1).state(hopping=1.3)
     g2, t, mass = 0.7, 0.9, 0.4
     H = KogutSusskind(lattice, *(jnp.asarray(v) for v in (g2, 1.0, t, mass)), jnp.zeros(1))
     c, s = np.cos(np.arctan(1.3 / 4)), np.sin(np.arctan(1.3 / 4))
-    meson = 2 * (c * s) ** 2
-    exact = g2 / 2 * 3 / 4 * meson - 4 * t * c * s + 2 * mass * (s**2 - c**2)
+    charged = colors * (c * s) ** 2
+    exact = g2 / 2 * casimir * charged - 2 * colors * t * c * s + colors * mass * (s**2 - c**2)
     links = lattice.random(jax.random.key(0), (3,))
     np.testing.assert_allclose(jax.vmap(H.local, (None, 0))(state, links), exact, rtol=1e-12)
 
 
-def test_su2_plaquette_without_fermions():
-    """The levels of one plaquette follow from the characters of SU(2)."""
-    lattice, g2, magnetic = GaugeLattice((2, 2), periodic=False, group=SU2()), 1.0, 2.0
-    j = np.arange(30) / 2
-    step = np.eye(30, k=1) + np.eye(30, k=-1)
-    exact = np.linalg.eigvalsh(np.diag(2 * g2 * j * (j + 1) + magnetic) - magnetic / 2 * step)[0]
+def characters(group, size=15):
+    """Casimir operator of the irreducible representations, and the multiplication of characters by Re tr U / N."""
+    if group == SU2():
+        j = np.arange(2 * size) / 2
+        return j * (j + 1), (np.eye(2 * size, k=1) + np.eye(2 * size, k=-1)) / 2
+    p, q = (v.ravel() for v in np.indices((size, size)))
+    times = sum((p[:, None] == p + a) & (q[:, None] == q + b) for a, b in ((1, 0), (-1, 1), (0, -1)))
+    return (p**2 + q**2 + p * q) / 3 + p + q, (times + times.T) / 6
+
+
+@pytest.mark.parametrize(("group", "move"), [(SU2(), mc.sphere(1.0)), (SU3(), rotate(SU3()))], ids=["SU2", "SU3"])
+def test_plaquette_without_fermions(group, move):
+    """The levels of one plaquette follow from the characters of the group."""
+    lattice, g2, magnetic = GaugeLattice((2, 2), periodic=False, group=group), 1.0, 2.0
+    casimir, trace = characters(group)
+    exact = np.linalg.eigvalsh(np.diag(2 * g2 * casimir + magnetic) - magnetic * trace)[0]
     state = GaugeMatter(lattice, ((1, 2),), degree=0).state()
     H = KogutSusskind(lattice, *(jnp.asarray(v) for v in (g2, magnetic, 0.0, 0.0)), jnp.zeros(1))
-    sampler = mc.Metropolis([mc.Block(mc.sphere(1.0), repeat=16)])
+    sampler = mc.Metropolis([mc.Block(move, repeat=16)])
     chains = sampler.warmup(
         state, sampler.init(jax.random.key(0), state, lattice.random(jax.random.key(1), (256,))), 100
     )
@@ -152,9 +177,9 @@ def test_su2_gauge_invariance_on_a_torus():
     np.testing.assert_allclose(state.log_probability(moved), state.log_probability(links), atol=1e-10)
 
 
-@pytest.mark.parametrize("group", [U1(), SU2()], ids=["U1", "SU2"])
+@pytest.mark.parametrize("group", [U1(), SU2(), SU3()], ids=["U1", "SU2", "SU3"])
 def test_smeared_links_keep_the_gauge_symmetry(group):
-    lattice = GaugeLattice((4, 2), group=group)
+    lattice = GaugeLattice((4, 2), group=group, staggered=group == SU3())
     matter = GaugeMatter(lattice, ((1, 2, 5, 6),), degree=3, backflow=Smearing(2, 3), dressing=Smearing(1, 2))
     state = matter.state(hopping=0.6, flux=0.3, key=jax.random.key(1))
     leaves, tree = jax.tree.flatten(state)
@@ -220,12 +245,12 @@ def test_moves_between_flux_sectors():
 
 
 @pytest.mark.parametrize("canted", [False, True])
-@pytest.mark.parametrize("group", [U1(), SU2()], ids=["U1", "SU2"])
+@pytest.mark.parametrize("group", [U1(), SU2(), SU3()], ids=["U1", "SU2", "SU3"])
 def test_electric_energy_with_and_without_low_rank(group, canted):
     """The formula for one moving block agrees with derivatives of all orbitals, for two different states."""
     from mcgaussianx.gauge import electric
 
-    lattice = GaugeLattice((2, 4), group=group)
+    lattice = GaugeLattice((2, 4), group=group, staggered=group == SU3())
     odd, even = (tuple(int(x) for x in np.flatnonzero(lattice.signs == s)) for s in (-1, 1))
     matter = GaugeMatter(lattice, (odd, even), degree=5, canted=canted)
     keys = jax.random.split(jax.random.key(3))
@@ -261,3 +286,68 @@ def test_canted_states_contain_the_others_and_keep_the_gauge_symmetry(group):
     i, j = lattice.links.T
     moved = group.multiply(group.multiply(g[i], theta), group.inverse(g[j]))
     np.testing.assert_allclose(H.local(mixed, moved), H.local(mixed, theta), rtol=1e-9)
+
+
+def test_correlations_against_all_occupations():
+    """Densities follow from the probabilities of all occupations, and a string of one link is a hop."""
+    lattice = GaugeLattice((2, 2), group=SU2())
+    odd = tuple(int(x) for x in np.flatnonzero(lattice.signs < 0))
+    state = GaugeMatter(lattice, (odd,), 3).state(hopping=1.0)
+    theta = lattice.random(jax.random.key(0))
+    G, (W,) = one_body(state, theta), state.map(state.params, theta)
+    rows = np.array(list(itertools.combinations(range(8), 4)))
+    p = abs(np.linalg.det(np.asarray(W)[rows])) ** 2
+    n = np.zeros((len(rows), 8))
+    np.put_along_axis(n, rows, 1, axis=1)
+    n = n.reshape(-1, 4, 2).sum(-1)
+    np.testing.assert_allclose(color_charge(G)[0], p @ (3 / 4 * n * (2 - n)), atol=1e-12)
+    total = n @ lattice.signs
+    variance = p @ total**2 - (p @ total) ** 2
+    np.testing.assert_allclose(structure_factor(G, lattice.signs)[0], variance / 4, atol=1e-12)
+    H = KogutSusskind(lattice, *(jnp.asarray(v) for v in (1.0, 1.0, 0.7, 0.5)), jnp.zeros(1))
+    hop = -2 * 0.7 * mesons(lattice, theta, G, 1)[0].real
+    np.testing.assert_allclose(hop.ravel(), H.densities(state, theta)["hopping"].real, atol=1e-12)
+
+
+@pytest.mark.parametrize("group", [U1(), SU2()], ids=["U1", "SU2"])
+def test_a_periodic_configuration_has_the_same_couplings_on_a_larger_lattice(group):
+    """Links repeated in both directions see every coupling as often per plaquette as on the smaller lattice."""
+    small, large = (GaugeMatter(GaugeLattice((n, n), group=group), ((0,),), 0) for n in (4, 8))
+    params = small.state(flux=0.3).control.params
+    key = jax.random.key(1)
+    params["loops"] = jax.tree.map(lambda v: jax.random.normal(key, v.shape), params["loops"])
+    params["loops"] = {k: p | {"line": 0 * p["line"]} for k, p in params["loops"].items()}
+    links = small.lattice.random(key)
+    grid = links.reshape(2, 4, 4, *group.link_shape)
+    repeated = jnp.tile(grid, (1, 2, 2) + (1,) * len(group.link_shape)).reshape(-1, *group.link_shape)
+    value = large.log_loops(large.enlarged(params, small), repeated)
+    np.testing.assert_allclose(value, 4 * small.log_loops(params, links), rtol=1e-12)
+
+
+@pytest.mark.parametrize("group", [U1(), SU2()], ids=["U1", "SU2"])
+def test_uniform_flux(group):
+    lattice = GaugeLattice((4, 2), group=group)
+    for sign in (1, -1):
+        np.testing.assert_allclose(lattice.plaquette_traces(lattice.uniform(sign)), sign, atol=1e-12)
+
+
+def test_staggered_signs_are_a_uniform_flux():
+    """Signs in the hopping give the same local energy as links with the product -1, apart from the plaquettes."""
+    plain, staggered = (GaugeLattice((4, 2), group=SU2(), staggered=s) for s in (False, True))
+    links = plain.random(jax.random.key(0))
+    flux = SU2().multiply(links, plain.uniform(-1))
+    np.testing.assert_allclose(plain.plaquette_traces(flux), -plain.plaquette_traces(links), atol=1e-12)
+    np.testing.assert_allclose(staggered.hopping(links), plain.hopping(flux), atol=1e-12)
+
+
+def test_the_center_of_su3():
+    """Every combination of the two closed lines is reached, and no plaquette changes."""
+    lattice = GaugeLattice((4, 2), group=SU3())
+    links = lattice.random(jax.random.key(1))
+    draws = jax.vmap(lambda k: twist(lattice).propose(k, links, 1.0, None)[0])(jax.random.split(jax.random.key(2), 128))
+    plaquettes = lattice.plaquette_traces(links)
+    np.testing.assert_allclose(jax.vmap(lattice.plaquette_traces)(draws), jnp.tile(plaquettes, (128, 1)), atol=1e-12)
+    ratio = jax.vmap(lattice.line_traces)(draws) / lattice.line_traces(links)
+    k = np.angle(ratio) * 3 / (2 * np.pi)
+    np.testing.assert_allclose(k, np.round(k), atol=1e-10)
+    assert len({tuple(r) for r in np.round(k).astype(int) % 3}) == 9
