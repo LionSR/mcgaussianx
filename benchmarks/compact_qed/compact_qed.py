@@ -10,7 +10,8 @@ them, and only the mean of N_1 - N_2 is fixed. With `--imbalance` this number is
 
 With `--maps`, the loops of Psi_G and the hopping matrix of the fermions contain links from a gauge-equivariant
 network. With `--backflow`, the orbitals also depend on the occupations, and the fermions are sampled together with
-the links, in as many further steps. Both go beyond the paper. Double precision is needed: the norm of the polynomial g is free, and
+the links, in as many further steps. With `--smaller`, their network is first optimized on a smaller lattice, which
+is possible because its size does not depend on the lattice. Both go beyond the paper. Double precision is needed: the norm of the polynomial g is free, and
 rounding errors make it drift.
 
     python compact_qed.py run pure_gauge --g2 1.0      # about a minute on an A100
@@ -80,9 +81,14 @@ def link_moves(lattice: GaugeLattice, on: str | None = None) -> list[mc.Block]:
     ]
 
 
-def sample_fermions(args, lattice, H, matter, state, links):
-    """Add a backflow to the optimized `state` and minimize again, with samples of the links and the occupations."""
+def sample_fermions(args, lattice, H, matter, state, links, network=None):
+    """Add a backflow to the optimized `state` and minimize again, with samples of the links and the occupations.
+
+    `network` are parameters to start from instead of a network whose output is zero.
+    """
     joint = GaugeBackflow(matter, width=args.width).state(state, jax.random.key(args.seed))
+    if network is not None:
+        joint = copy.replace(joint, params=joint.params | {"network": network})
     terms, n = H.sampled(), lattice.n_sites
     pairs = np.unique(np.sort(lattice.links, axis=1), axis=0)
     moves = link_moves(lattice, "link")
@@ -119,7 +125,8 @@ def sample_fermions(args, lattice, H, matter, state, links):
     return joint, sampler, x, history, observe
 
 
-def run(args) -> None:
+def trace_fermions(args):
+    """Minimize a state whose fermions are integrated out."""
     lattice, H, matter, magnetic = problem(args)
     # The frequencies of the pure gauge field do not depend on g, and the width of the flux scales like this.
     flux = np.sign(magnetic) * min(0.4 * np.sqrt(abs(magnetic) / args.g2), abs(magnetic) / (2 * args.g2))
@@ -130,7 +137,6 @@ def run(args) -> None:
     mixed = args.g2 >= args.mixed_above
     if mixed:
         x = x.at[args.chains // 2 :].set(lattice.random(key, (args.chains - args.chains // 2,)))
-    clock = time.perf_counter()
     chains = sampler.warmup(state, sampler.init(key, state, x), args.warmup)
     history = []
     longest = min(args.step, 0.8 * float(H.longest_step))
@@ -148,6 +154,19 @@ def run(args) -> None:
             chunk=args.chunk,
         )
         history.append(np.asarray(h.value))
+    return state, sampler, x, history, longest, mixed
+
+
+def run(args) -> None:
+    lattice, H, matter, magnetic = problem(args)
+    clock = time.perf_counter()
+    key = jax.random.key(args.seed)
+    network = None
+    if args.smaller:
+        small = argparse.Namespace(**vars(args) | {"L": args.smaller})
+        traced, _, x, *_ = trace_fermions(small)
+        network = sample_fermions(small, *problem(small)[:3], traced, x)[0].params["network"]
+    state, sampler, x, history, longest, mixed = trace_fermions(args)
 
     def observe(state, theta):
         terms = {k: jnp.sum(v) for k, v in H.densities(state, theta).items()}
@@ -167,7 +186,7 @@ def run(args) -> None:
         }
 
     if args.backflow:
-        state, sampler, x, history, observe = sample_fermions(args, lattice, H, matter, state, x)
+        state, sampler, x, history, observe = sample_fermions(args, lattice, H, matter, state, x, network)
     # New chains for the final state, so that the result does not remember the optimization.
     chains = sampler.warmup(state, sampler.init(jax.random.fold_in(key, 1), state, x), 2 * args.warmup)
     chunk = args.chunk if args.backflow else None
@@ -179,6 +198,7 @@ def run(args) -> None:
         "degree": matter.degree,
         "maps": args.maps,
         "backflow": args.backflow,
+        "smaller": args.smaller,
         "steps": args.steps,
         "step": longest,
         "chains": args.chains,
@@ -270,6 +290,7 @@ def collect(args) -> None:
         "g2",
         "maps",
         "backflow",
+        "smaller",
         "degree",
         "steps",
         "step",
@@ -321,6 +342,7 @@ if __name__ == "__main__":
     r.add_argument("--maps", action="store_true", help="add gauge-equivariant maps of the links")
     r.add_argument("--backflow", action="store_true", help="two_flavors: orbitals that depend on the occupations")
     r.add_argument("--width", type=int, default=16, help="channels of the network of the backflow")
+    r.add_argument("--smaller", type=int, help="linear size of a lattice on which the network is optimized first")
     r.add_argument("--mixed-above", type=float, default=0.4, help="g2 from which half of the chains start at random")
     r.add_argument("--chains", type=int, default=512)
     r.add_argument("--warmup", type=int, default=100)
@@ -343,6 +365,8 @@ if __name__ == "__main__":
             parser.error("finite_density needs --mu or --imbalance, and the other models have neither")
         if args.backflow and args.model != "two_flavors":
             parser.error("--backflow is for two_flavors")
+        if args.smaller and not args.backflow:
+            parser.error("--smaller needs --backflow")
         if args.mass and args.model != "finite_density":
             parser.error("only finite_density has a mass")
         if args.imbalance is not None and (args.L % 2 or args.imbalance >= args.L**2):
