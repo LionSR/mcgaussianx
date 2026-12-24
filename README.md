@@ -86,7 +86,7 @@ state, chains, history = mc.minimize(state, H.sampled(), sampler, chains, optax.
                                      natural=True, shift=1e-2, clip=5.0)
 ```
 
-`factor` multiplies the wavefunction. `backflow` changes the Gaussian state itself with the whole configuration: the orbitals of the fermions, or the coordinates at which the Gaussian of the bosons is evaluated. For phonons the register is a `SqueezedTarget` of gaussianx, whose displacement and squeezing are any functions of the electron occupations. In the half-filled Holstein chain the analytic non-Gaussian states miss up to 1.9% of the energy, and a backflow of the phonon coordinates agrees with exact diagonalization within 0.003% ([`benchmarks/holstein`](benchmarks/holstein/)).
+`factor` multiplies the wavefunction. `backflow` changes the Gaussian state itself with the whole configuration: the orbitals of the fermions, or the coordinates at which the Gaussian of the bosons is evaluated. For phonons the register is a `SqueezedTarget` of gaussianx, whose displacement and squeezing are any functions of the electron occupations. In the half-filled Holstein chain the analytic non-Gaussian states miss up to 1.9% of the energy, and a backflow of the phonon coordinates agrees with exact diagonalization within 0.003% on 4 and 6 sites ([`benchmarks/holstein`](benchmarks/holstein/)).
 
 `mc.hopping` moves sampled fermions with amplitudes that depend on the other fields, such as a Peierls phase or a phonon coordinate. Without a factor or a backflow both forms give the same energy, and the traced one has less noise.
 

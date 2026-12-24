@@ -44,7 +44,7 @@ def main(data: Path, output: Path) -> None:
         left.set(title=r"half-filled ring, $\omega=1$, $g=1.5$")
         left.legend(fontsize=6, loc="upper left")
 
-        couplings = ("1", "1.25", "1.5")
+        couplings = ("1", "1.25", "1.4", "1.5")
         for state, label, marker in (("gaussian", "analytic: Gaussian phonons", "s"), ("backflow", "backflow", "o")):
             points = [dict(model="one", sites="6", omega="0.5", g=g) for g in couplings]
             found = [(*lowest(state, **p), exact[tuple(p.values())]) for p in points]

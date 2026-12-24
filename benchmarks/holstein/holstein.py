@@ -332,6 +332,7 @@ def run(args) -> None:
     name = f"{args.model}_N{args.sites}_w{args.omega:g}_g{args.g:g}"
     if args.model == "ring":
         name += f"_{args.state}" + "_network" * (args.electrons == "network")
+        name += f"_e{args.exact_steps}" * (args.exact_steps != 200)
     elif args.path:
         name += "_path" + "-".join(f"{g:g}" for g in args.path)
     rows = [
@@ -347,7 +348,8 @@ def collect(args) -> None:
     key = [*POINT[:-1], "state", "electrons", "path", "seed", POINT[-1], *SAMPLING]
     names = [*key, "energy", "energy_error", "energy_rhat", "variance", "charge_order"]
     rows = [row for f in args.data.glob("*.json") for row in json.loads(f.read_text())]
-    # The runs of flow and backflow repeat the state from which they start.
+    # The runs of flow and backflow repeat the state from which they start. The lowest of them is kept.
+    rows.sort(key=lambda row: -row["energy"])
     table = {tuple(str(row.get(k, "")) for k in key): row for row in rows}
     rows = sorted(table.values(), key=lambda row: [row[k] for k in key[:5]] + [str(row.get(k, "")) for k in key[5:]])
     lines = [[f"{v:.8g}" if isinstance(v := row.get(k, ""), float) else v for k in names] for row in rows]
