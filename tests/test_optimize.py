@@ -39,7 +39,8 @@ def two_branches(q, c):
     return jnp.logaddexp(branch(0.0, q[0], q[1]), branch(q[2], q[3], q[4]))
 
 
-def test_spin_and_oscillator_by_imaginary_time():
+@pytest.mark.parametrize("single", [False, True])
+def test_spin_and_oscillator_by_imaginary_time(single):
     H, exact = rabi()
     # The sign (-1)^(s<0) of the ground state is absorbed into the sign of Delta.
     H = (local.Connected(-H[0].couplings, H[0].rule), *H[1:])
@@ -48,8 +49,9 @@ def test_spin_and_oscillator_by_imaginary_time():
     x0 = {"spin": jnp.ones((512, 1)), "x": jnp.zeros((512, 1))}
     chains = sampler.warmup(state, sampler.init(jax.random.key(0), state, x0), 200)
     state, chains, history = mc.minimize(
-        state, H, sampler, chains, optax.sgd(0.2), steps=200, draws=4, thin=2, natural=True
+        state, H, sampler, chains, optax.sgd(0.2), steps=200, draws=4, thin=2, natural=True, single=single
     )
+    assert state.params.dtype == chains.x["x"].dtype == history.value.dtype == float
     _, values = sampler.run(
         state, chains, 300, observe=lambda s, x: local.local_value(H, s, jax.tree.map(lambda v: v[None], x))[0].real
     )

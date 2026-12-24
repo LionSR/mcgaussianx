@@ -139,7 +139,23 @@ def natural_gradient(
     return Gradient(unravel(velocity), energy.real, variance)
 
 
-@partial(jax.jit, static_argnames=("sampler", "optimizer", "steps", "draws", "thin", "natural", "chunk"))
+def _cast(tree: Any, real: Any) -> Any:
+    """Floating-point arrays in the precision of the type `real`."""
+
+    def cast(v):
+        if jnp.issubdtype(v.dtype, jnp.floating):
+            return v.astype(real)
+        return v.astype(jnp.result_type(real, jnp.complex64)) if jnp.issubdtype(v.dtype, jnp.complexfloating) else v
+
+    return jax.tree.map(cast, tree)
+
+
+def _like(tree: Any, other: Any) -> Any:
+    """The arrays of `tree` with the types of those of `other`."""
+    return jax.tree.map(lambda v, w: v if v.dtype == w.dtype else v.astype(w.dtype), tree, other)
+
+
+@partial(jax.jit, static_argnames=("sampler", "optimizer", "steps", "draws", "thin", "natural", "chunk", "single"))
 def minimize(
     state: Any,
     operators: tuple,
@@ -155,6 +171,7 @@ def minimize(
     shift: float | Array = 1e-3,
     clip: float | None = None,
     chunk: int | None = None,
+    single: bool = False,
 ) -> tuple[Any, Chains, History]:
     r"""Minimize the energy, or $E-TS$, over all arrays of `state`, in one compiled loop.
 
@@ -167,6 +184,10 @@ def minimize(
     evaluated and differentiated together, which bounds the memory; for a state that is not an `Amplitude` it must
     divide the number of samples. The value recorded for a step was also used for its update; evaluate the final
     state on new samples.
+
+    With `single=True` the samples and local energies are computed in single precision, which can halve the time on a
+    GPU. The parameters and the linear system of `natural` keep the precision of `state`. Evaluate the final state in
+    double precision.
 
     Returns
     -------
@@ -191,12 +212,20 @@ def minimize(
 
     def step(carry, _):
         state, chains, memory = carry
-        chains, x = sampler.run(state, chains, draws, thin=thin)
-        x = flatten(x)
-        if pure:
-            local = observed(lambda s, z: sum(op.local(s, z) for op in operators), state, x, chunk)
-        else:
-            local, gradient = energy_gradient(state, operators, x, T, chunk)
+        fast, terms = _cast((state, operators), jnp.float32) if single else (state, operators)
+        # The default on recent GPUs keeps only 10 bits of the factors, too few for determinants.
+        with jax.default_matmul_precision("highest"):
+            chains, x = sampler.run(fast, chains, draws, thin=thin)
+            if single:  # some states return log-probabilities in double precision
+                chains = _cast(chains, jnp.float32)
+            x = flatten(x)
+            if pure:
+                local = observed(lambda s, z: sum(op.local(s, z) for op in terms), fast, x, chunk)
+            else:
+                local, gradient = energy_gradient(fast, terms, x, T, chunk)
+        if single:
+            x, local = _cast((x, local), double)
+            gradient = None if pure else _like(gradient, state)
         value, variance = jnp.mean(local.real), jnp.var(local)
         if natural and not pure:
             metric = pure_metric(state, x, chunk)
@@ -221,9 +250,10 @@ def minimize(
         record = History(value, variance, chains.acceptance, chains.drift)
         return (optax.apply_updates(state, update), sampler.adapt(chains), memory), record
 
-    carry = state, chains, optimizer.init(state)
-    (state, chains, _), history = jax.lax.scan(step, carry, length=steps)
-    return state, chains, history
+    double = chains.drift.dtype
+    carry = state, _cast(chains, jnp.float32) if single else chains, optimizer.init(state)
+    (state, final, _), history = jax.lax.scan(step, carry, length=steps)
+    return state, _like(final, chains) if single else final, history
 
 
 @partial(jax.jit, static_argnames=("model", "chunk"))

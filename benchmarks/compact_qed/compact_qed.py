@@ -114,6 +114,7 @@ def sample_fermions(args, lattice, H, matter, state, links, network=None):
             natural=True,
             shift=shift,
             chunk=args.chunk,
+            single=args.single,
         )
         history.append(np.asarray(h.value))
         print(f"backflow {history[-1][-10:].mean():.4f} {float(h.variance[-10:].mean()):.4f}", flush=True)
@@ -199,6 +200,7 @@ def run(args) -> None:
         "maps": args.maps,
         "backflow": args.backflow,
         "smaller": args.smaller,
+        "single": args.single,
         "steps": args.steps,
         "step": longest,
         "chains": args.chains,
@@ -343,6 +345,7 @@ if __name__ == "__main__":
     r.add_argument("--backflow", action="store_true", help="two_flavors: orbitals that depend on the occupations")
     r.add_argument("--width", type=int, default=16, help="channels of the network of the backflow")
     r.add_argument("--smaller", type=int, help="linear size of a lattice on which the network is optimized first")
+    r.add_argument("--single", action="store_true", help="minimize the backflow in single precision")
     r.add_argument("--mixed-above", type=float, default=0.4, help="g2 from which half of the chains start at random")
     r.add_argument("--chains", type=int, default=512)
     r.add_argument("--warmup", type=int, default=100)

@@ -76,7 +76,8 @@ class GaugeBackflow:
         lattice, species = self.matter.lattice, len(self.matter.occupied)
         number = n.reshape(species, lattice.n_sites, -1).sum(-1) * 2 / lattice.group.colors - 1
         traces = jnp.concatenate((lattice.plaquette_traces(links)[None], lattice.lines_through(links)))
-        image = jnp.concatenate((number, lattice.signs[None], *real_parts(lattice, traces))).reshape(-1, *lattice.shape)
+        image = jnp.concatenate((number, lattice.signs[None], *real_parts(lattice, traces)), dtype=links.dtype)
+        image = image.reshape(-1, *lattice.shape)
         for depth, layer in enumerate(params["hidden"]):
             new = jnp.tanh(convolve(layer["kernel"], image) + layer["bias"][:, None, None])
             image = image + new if depth else new
