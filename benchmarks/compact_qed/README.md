@@ -62,9 +62,12 @@ At fixed links the fermions above are free, so the state misses the correlations
 | 4×4 | 0.3 | −54.120(4) | −54.425(4) | −54.719(1), −54.713(1) |  |
 | 4×4 | 0.6 | −50.037(6) | −50.567(5) | −50.994(1), −50.983(2) |  |
 | 4×4 | 1 | −46.237(6) | −46.856(6) | −47.434(2), −47.430(2) |  |
+| 8×8 | 0.3 | −213.81(2) | −214.745(12) | −214.944(13), −214.953(13) |  |
+| 8×8 | 1 | −184.38(2) | −186.079(16) | −186.475(18), −186.487(18) |  |
 
 - **2×2.** The backflow removes more than 99% of the error of the energy. The flux at $g^2=1$ is −0.632(1), and the exact value is −0.633. At this coupling the maps of the links had made the flux worse.
 - **4×4.** The energy falls by 1.1% to 2.6%, about twice as much as with the maps. The variance of the local energy falls by a factor of 6 to 14, although that of the traced state is already averaged over the fermions. There is no exact energy to compare with. The two seeds differ by up to 0.011, several times the statistical error, so the optimization is not fully converged.
+- **8×8.** These are our lowest energies on this lattice, below the state without networks by 0.5% and 1.1%. The gain over the maps is only 0.1% and 0.2%, smaller than on 4×4. The network is first optimized on 4×4 (`--smaller 4`) and then for 900 steps on 8×8. The two seeds agree within the errors, but the energy still fell by 0.005 to 0.008 between the two halves of the last measured steps. The flux is −0.762(1) at $g^2=0.3$ and −0.550(1) at $g^2=1$, close to the values with maps. One run takes 94 minutes on one A100.
 - **Local energies are not clipped.** With a limit of five standard deviations, common in neural quantum states, the script of the example, with `clip=5.0` in its last calls of `minimize`, gave −16.585(2) and −16.562(12) at $g^2=0.3$ (output not stored here). A few chains then visited a region with closed lines of the wrong sign, where the wavefunction is poor and the local energy high. Our explanation is that the limit weakens the force that removes this region.
 - **Moves.** On 2×2 the links move one at a time, apart from shifts of closed lines and of the flux. Hamiltonian moves of all links with few single ones left chains in that region, with R-hat of 1.4 and 1.6 in two runs at $g^2=0.3$ that are not stored here. On 4×4 Hamiltonian moves change all links together, and R-hat stays below 1.01. At $g^2=0.3$ all chains start at the ordered configuration, so R-hat cannot show missed sectors of the flux there.
 - **Cost.** A run on 4×4 takes nine minutes on one A100: 450 steps with traced fermions, 450 with the backflow, and the final sampling. The run without networks, with 300 steps, takes 1.5 minutes. In a separate timing that is not stored here, one local energy on 8×8 costs 2.7 ms per sample. The runs of the table used an earlier version of the code, which took 7.1 ms.
@@ -126,10 +129,13 @@ python compact_qed.py run two_flavors --g2 0.3 --maps --steps 150 --mixed-above 
 python compact_qed.py run two_flavors --g2 1.0 --L 2 --chains 2048 --maps --step 0.03
 python compact_qed.py run two_flavors --g2 0.3 --L 2 --chains 1024 --backflow --steps 450 --draws 100 --thin 4 --mixed-above 0
 python compact_qed.py run two_flavors --g2 1.0 --L 4 --chains 1024 --backflow --steps 450 --draws 60 --thin 4
+python compact_qed.py run two_flavors --g2 1.0 --backflow --smaller 4 --steps 900      # 94 minutes
 python compact_qed.py run finite_density --g2 0.4 --draws 32 --mu 1.5         # species mixed, about 220 s
 python compact_qed.py run finite_density --g2 0.4 --draws 32 --imbalance 4    # fixed number
 python compact_qed.py collect data
 python plot.py data figure.pdf
 ```
+
+`--smaller L` optimizes the network on an $L\times L$ lattice first, and `--single` minimizes the backflow in single precision. The stored runs do not use `--single`.
 
 `published.csv` holds the numbers read from the vector graphics of the two papers, and `published_density.csv` those at finite density after the changes described above. `data/density.csv` has the comparison at finite density. `data/results.csv` has every other completed run, including error bars, R-hat and the variance of the local energy.
