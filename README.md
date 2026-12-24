@@ -75,7 +75,7 @@ All blocks are accepted with the full weight. Step sizes are tuned in `warmup` a
 | At a fixed sample, the other part is | Use | Fermions, bosons or links are |
 |---|---|---|
 | Gaussian | `ClassicalField`, or a `Conditional` of gaussianx | traced by Wick's theorem |
-| not Gaussian: it interacts, or a network correlates it | `sample_both(conditional, factor=...)` | sampled as a second field |
+| not Gaussian: it interacts, or a network correlates it | `sample_both(conditional, factor=..., backflow=...)` | sampled as a second field |
 | without any Gaussian description | an `Amplitude` of gaussianx on a dictionary of fields | sampled, any number of fields |
 
 `sample_both` keeps the parameters of the first state, so an optimization can start with the traced fermions and continue with the sampled ones:
@@ -86,7 +86,9 @@ state, chains, history = mc.minimize(state, H.sampled(), sampler, chains, optax.
                                      natural=True, shift=1e-2, clip=5.0)
 ```
 
-`mc.hopping` moves sampled fermions with amplitudes that depend on the other fields, such as a Peierls phase or a phonon coordinate. Without a factor both forms give the same energy, and the traced one has less noise.
+`factor` multiplies the wavefunction. `backflow` changes the Gaussian state itself with the whole configuration: the orbitals of the fermions, or the coordinates at which the Gaussian of the bosons is evaluated. For phonons the register is a `SqueezedTarget` of gaussianx, whose displacement and squeezing are any functions of the electron occupations. In the half-filled Holstein chain the analytic non-Gaussian states miss up to 1.9% of the energy, and a backflow of the phonon coordinates agrees with exact diagonalization within 0.003% ([`benchmarks/holstein`](benchmarks/holstein/)).
+
+`mc.hopping` moves sampled fermions with amplitudes that depend on the other fields, such as a Peierls phase or a phonon coordinate. Without a factor or a backflow both forms give the same energy, and the traced one has less noise.
 
 [`examples/links_and_fermions.py`](examples/links_and_fermions.py) does this for compact QED with two species on the 2×2 torus, with a gauge-invariant network of 32 hidden units. Energies of two seeds:
 
