@@ -96,7 +96,7 @@ For gauge theories `GaugeBackflow` is such a network. It lets the orbitals depen
 state = GaugeBackflow(matter).state(state)                            # starts equal to the traced state
 ```
 
-[`examples/links_and_fermions.py`](examples/links_and_fermions.py) does this for compact QED with two species on the 2×2 torus. Energies of two seeds:
+[`examples/links_and_fermions.py`](examples/links_and_fermions.py) does this for compact QED with two species on the 2×2 torus. Energies of two seeds, from runs of the script whose output is not stored here:
 
 | $g^2$ | fermions traced | fermions sampled, with backflow | exact |
 |---|---|---|---|
