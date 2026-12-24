@@ -37,7 +37,7 @@ Values of $\langle\cos\theta_p\rangle$ on 8×8:
 
 ### Exact results on 2×2
 
-Two species on the 2×2 torus, by exact diagonalization in the electric basis with $|E_\ell|\le5$ ($g^2=0.3$) and $\le4$ ($g^2=1$). One more unit of the cutoff changed the energies by about 0.001.
+Two species on the 2×2 torus, by exact diagonalization in the electric basis with $|E_\ell|\le5$ ($g^2=0.3$) and $\le4$ ($g^2=1$). The last unit of the cutoff changed the energies by about 0.001, and one more changes them by less than 0.0001.
 
 | $g^2$ | state | energy | $\langle\cos\theta_p\rangle$ |
 |---|---|---|---|
@@ -63,11 +63,11 @@ At fixed links the fermions above are free, so the state misses the correlations
 | 4×4 | 0.6 | −50.037(6) | −50.567(5) | −50.994(1), −50.983(2) |  |
 | 4×4 | 1 | −46.237(6) | −46.856(6) | −47.434(2), −47.430(2) |  |
 
-- **2×2.** The backflow removes more than 99% of the error of the energy. The flux at $g^2=1$ is −0.632(1), and the exact value is −0.633. The maps of the links had made the flux worse.
-- **4×4.** The energy falls by 1.1% to 2.6%, about twice as much as with the maps. The variance of the local energy falls by a factor of 6 to 14. There is no exact energy to compare with.
-- **Local energies are not clipped.** With a limit of five standard deviations, common in neural quantum states, the script of the example gave −16.585(2) and −16.562(12) at $g^2=0.3$. A few chains then visit a region with closed lines of the wrong sign, where the wavefunction is poor and the local energy high. The limit weakens the force that removes this region.
-- **Moves.** On 2×2 the links move one at a time. Hamiltonian moves of all links with few single ones left chains in that region, with R-hat of 1.4 and 1.6. On 4×4 most of the links move together, and R-hat stays below 1.01.
-- **Cost.** 450 steps on 4×4 take nine minutes on one A100, against 1.5 minutes for the traced state. On 8×8 one local energy costs 7.5 ms per sample, three quarters of it for the electric term, which needs second derivatives along all 128 links.
+- **2×2.** The backflow removes more than 99% of the error of the energy. The flux at $g^2=1$ is −0.632(1), and the exact value is −0.633. At this coupling the maps of the links had made the flux worse.
+- **4×4.** The energy falls by 1.1% to 2.6%, about twice as much as with the maps. The variance of the local energy falls by a factor of 6 to 14, although that of the traced state is already averaged over the fermions. There is no exact energy to compare with. The two seeds differ by up to 0.011, several times the statistical error, so the optimization is not fully converged.
+- **Local energies are not clipped.** With a limit of five standard deviations, common in neural quantum states, the script of the example, with `clip=5.0` in its last calls of `minimize`, gave −16.585(2) and −16.562(12) at $g^2=0.3$ (output not stored here). A few chains then visited a region with closed lines of the wrong sign, where the wavefunction is poor and the local energy high. Our explanation is that the limit weakens the force that removes this region.
+- **Moves.** On 2×2 the links move one at a time, apart from shifts of closed lines and of the flux. Hamiltonian moves of all links with few single ones left chains in that region, with R-hat of 1.4 and 1.6 in two runs at $g^2=0.3$ that are not stored here. On 4×4 Hamiltonian moves change all links together, and R-hat stays below 1.01. At $g^2=0.3$ all chains start at the ordered configuration, so R-hat cannot show missed sectors of the flux there.
+- **Cost.** A run on 4×4 takes nine minutes on one A100: 450 steps with traced fermions, 450 with the backflow, and the final sampling. The run without networks, with 300 steps, takes 1.5 minutes. In a separate timing that is not stored here, one local energy on 8×8 costs 7.5 ms per sample, three quarters of it for the electric term, which needs second derivatives along all 128 links.
 
 ## Finite density, $t=1$, $g_\mathrm{mag}=-1$
 
