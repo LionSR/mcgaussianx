@@ -107,6 +107,7 @@ At $g^2=0.632$ three seeds agree within their errors. At $g^2=0.365$ there is no
 |---|---|---|---|---|---|
 | 1.155 | $\sum 2j\le14$ | 848,042 | 1.0137 | 0.565 | 2.3e-2 |
 | 1.155 | $\sum 2j\le16$ | 2,318,076 | 0.9796 | 0.592 | 1.0e-2 |
+| 1.155 | $\sum 2j\le18$ | 5,730,132 | 0.9642 | 0.607 | 3.9e-3 |
 | 2 | $\sum 2j\le14$ | 848,042 | 0.64947 | 0.3489 | 6e-4 |
 | 2 | $\sum 2j\le16$ | 2,318,076 | 0.64911 | 0.3500 | 8e-5 |
 | 2.828 | $j\le1$ | 95,252 | 0.36147 | 0.1824 | 2.4e-2 |
@@ -114,7 +115,7 @@ At $g^2=0.632$ three seeds agree within their errors. At $g^2=0.365$ there is no
 | 6.325 | $j\le3/2$ | 1,866,348 | −0.16448 | 0.0357 | 2e-7 |
 | 20 | $j\le3/2$ | 1,866,348 | −0.42098 | 0.0034 | 5e-12 |
 
-The energies for $g^2\ge2$ are converged to about 0.0001. **At $g^2=1.155$ the energy still falls by 0.034 in the last step, so there is no exact reference at this or weaker coupling.** `exact.csv` has all values.
+The energies for $g^2\ge2$ are converged to about 0.0001. **At $g^2=1.155$ the energy still falls by 0.015 in the last step, after 0.034 in the step before, so there is no exact reference at this or weaker coupling.** `exact.csv` has all values.
 
 ## Backflow
 
@@ -122,7 +123,7 @@ With `--backflow`, the orbitals also depend on the number of fermions on every s
 
 | $g^2$ | neither | maps | backflow | maps and backflow | exact |
 |---|---|---|---|---|---|
-| 1.155 | 1.0730(40) | 1.0117(32) | 0.9602(3), 0.9612(4), 0.9612(3) | 0.95616(7), 0.95616(6) | below 0.9796 |
+| 1.155 | 1.0730(40) | 1.0117(32) | 0.9602(3), 0.9612(4), 0.9612(3) | 0.95616(7), 0.95616(6) | below 0.9642 |
 | 2 | | | | 0.64946(8), 0.64926(13) | 0.64911 |
 | 2.828 | 0.3891(18) | 0.3848(19) | 0.3627(2), 0.3624(2), 0.3625(2) | 0.36137(11), 0.36130(11) | 0.36055 |
 | 6.325 | −0.1494(12) | −0.1510(14) | −0.1640(1), −0.1637(1), −0.1639(2) | −0.16389(9), −0.16367(13) | −0.16448 |
@@ -148,15 +149,15 @@ With `--colors 3` the links are SU(3) matrices and every site holds up to three 
 
 The determinant of one staggered species in given links in imaginary time is never negative for SU(2), at any real chemical potential: the hopping matrix commutes with $\sigma_2K$, whose square is −1. For SU(3) it is complex, also at half filling with $m\neq0$. Here the fermions are part of a wavefunction, and its weight is positive for every group and filling.
 
-Exact energies per site on 2×2 with the constant $\lambda$, where the largest sum of $p+q$ over the links is 6 at half filling and 8 with one baryon:
+Exact energies per site on 2×2 with the constant $\lambda$, where the sum of $p+q$ over the links is at most 8:
 
 | $g^2$ | half filling | one baryon added |
 |---|---|---|
-| 2 | 0.6702 | 1.2816 |
-| 4 | −0.13139 | 0.42141 |
+| 2 | 0.6684 | 1.2816 |
+| 4 | −0.13141 | 0.42141 |
 | 8 | −0.48067 | 0.00713 |
 
-At $g^2=4$ and 8 a change of the limits moves them by at most 0.00001. At $g^2=2$ the value with one baryon still falls by 0.0012 when the limit rises from 6 to 8, and half filling with the limit 6 has 1.4% of its weight there. `exact_su3.csv` has all values. Variational results are not included yet.
+At $g^2=4$ and 8 a change of the limit from 6 to 8 moves them by at most 0.00002. At $g^2=2$ they still fall by 0.0019 at half filling and by 0.0012 with one baryon. `exact_su3.csv` has all values. Variational results are not included yet.
 
 ## Commands
 
