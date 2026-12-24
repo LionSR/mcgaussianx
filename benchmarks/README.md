@@ -8,7 +8,7 @@
 | [`falicov_kimball`](falicov_kimball/) | Antipov, Javanmard, Ribeiro & Kirchner, [arXiv:1605.01390](https://arxiv.org/abs/1605.01390) | check of `LocalSweep`: crossings of two lattices within 2% of the published T_c |
 | [`neural_backflow`](neural_backflow/) | Luo & Clark, [arXiv:1807.10770](https://arxiv.org/abs/1807.10770) | 4×4 Hubbard model at three fillings |
 | [`neural_thermofield`](neural_thermofield/) | Nys & Carrasquilla, [arXiv:2512.04663](https://arxiv.org/abs/2512.04663) | cooling of the doped 4×4 Hubbard model |
-| [`neural_gaussian_peps`](neural_gaussian_peps/) | Chi, Chen & Chan, [arXiv:2611.26604](https://arxiv.org/abs/2611.26604) | script only; optimization does not converge reliably, no result claimed |
+| [`neural_gaussian_peps`](neural_gaussian_peps/) | Chi, Chen & Chan, [arXiv:2611.26604](https://arxiv.org/abs/2611.26604) | script only; without a projection on a symmetry sector the optimization does not converge reliably; no result claimed |
 
 ## Open
 

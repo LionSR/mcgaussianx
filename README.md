@@ -8,6 +8,15 @@ Monte Carlo in JAX for fermions, bosons, spins, gauge fields and mixtures of the
 | **mcgaussianx** | Markov chains, error estimates, optimizers, neural wavefunctions, an adapter to NetKet |
 | [netketx](https://github.com/LionSR/FeedforwardTNS) | Tensor networks and Rényi entropies, from any $\ln\rho(x,y)$ |
 
+The contraction at a fixed configuration decides where a projected entangled-pair state (PEPS) belongs, not the physical space:
+
+| State | Contraction at a fixed configuration | Library |
+|---|---|---|
+| Gaussian PEPS with fixed tensors | covariance matrix, exact | gaussianx |
+| Gaussian tensors that depend on the configuration (neural Gaussian PEPS) | Pfaffian, exact | mcgaussianx |
+| Spin states from fermionic partons with a projection | Pfaffian or determinant, exact | mcgaussianx |
+| General tensors, fixed or neural, for spins, truncated bosons or fermions | boundary contraction, approximate on large lattices | netketx |
+
 mcgaussianx and netketx do not import each other. They meet at the function $\ln\rho(x,y)$, as in [`examples/renyi_with_netketx.py`](examples/renyi_with_netketx.py).
 
 ## Install

@@ -1,15 +1,18 @@
 """Stochastic reconfiguration with clipped local energies, and a check for divergence."""
 
+from functools import partial
 from typing import Any
 
 import jax
+import jax.numpy as jnp
 import netket as nk
 import numpy as np
+from jax.flatten_util import ravel_pytree
 from netket._src.ngd.sr_srt_common import get_samples_and_pdf
 from netket._src.ngd.srt_onthefly import srt_onthefly
 from netket.utils import struct
 
-from ..optimize import clip_deviations
+from ..optimize import Moments, adaptive_natural_gradient, clip_deviations
 
 
 class ClippedSR(nk.driver.VMC_SR):
@@ -22,9 +25,9 @@ class ClippedSR(nk.driver.VMC_SR):
         self.clip = clip
 
     def compute_loss_and_update(self):
-        local = self.state.local_estimators(self._ham)
+        local = self.state.local_estimators(self._ham).data
         self._loss_stats = nk.stats.statistics(local)
-        deviation = local.data - self._loss_stats.mean
+        deviation = local - self._loss_stats.mean
         clipped = clip_deviations(deviation, self._loss_stats.variance, self.clip)
         value = lambda x: x(self.step_count) if callable(x) else x
         samples, weights = get_samples_and_pdf(self.state)
@@ -53,6 +56,69 @@ def clipped_sr(H: Any, optimizer: Any, *, clip: float = 5.0, **options) -> Any:
     otherwise determine the whole update. The logged energies are not clipped.
     """
     return ClippedSR(H, optimizer, clip=clip, **options)
+
+
+@partial(jax.jit, static_argnames=("apply", "chunk"))
+def _adaptive_step(apply, params, model_state, x, local, moments, decay, shift, clip, chunk):
+    def log_psi(theta, z):
+        return apply({"params": theta, **model_state}, z[None])[0].real
+
+    return adaptive_natural_gradient(
+        log_psi, params, x, local, moments, decay=decay, shift=shift, clip=clip, chunk=chunk
+    )
+
+
+class AdaptiveSR(ClippedSR):
+    """`ClippedSR` for real wavefunctions with the update of `adaptive_natural_gradient`."""
+
+    decay: tuple = struct.field(serialize=False, default=(0.95, 0.995))
+    moments: Moments | None = None
+
+    def __init__(self, hamiltonian, optimizer, *, decay, clip, **options):
+        super().__init__(hamiltonian, optimizer, clip=clip, mode="real", **options)
+        self.decay = decay
+        # Zeros rather than None, so that the first step has the tree of all later ones and compiles once.
+        zeros = jnp.zeros_like(ravel_pytree(self.state.parameters)[0])
+        self.moments = Moments(zeros, zeros, jnp.zeros((), jnp.int32))
+
+    def compute_loss_and_update(self):
+        local = self.state.local_estimators(self._ham).data
+        self._loss_stats = nk.stats.statistics(local)
+        samples, _ = get_samples_and_pdf(self.state)
+        shift = self.diag_shift(self.step_count) if callable(self.diag_shift) else self.diag_shift
+        gradient, self.moments = _adaptive_step(
+            self.state._apply_fun,
+            self.state.parameters,
+            self.state.model_state,
+            samples,
+            local.reshape(-1).real,
+            self.moments,
+            self.decay,
+            shift,
+            self.clip,
+            self.chunk_size_bwd or min(len(samples), 512),
+        )
+        # The gradient of NetKet is that of the energy, twice the direction of imaginary time.
+        self._dp = jax.tree.map(lambda v: -2 * v, gradient.direction)
+        return self._loss_stats, self._dp
+
+
+def adaptive_sr(
+    H: Any,
+    optimizer: Any,
+    *,
+    decay: tuple[float, float] = (0.95, 0.995),
+    shift: float = 1e-3,
+    clip: float = 5.0,
+    **options,
+) -> Any:
+    """Stochastic reconfiguration with first and second moments, for wavefunctions with real parameters.
+
+    See `adaptive_natural_gradient`; `shift` is relative to the mean eigenvalue of the metric. Combine it with an
+    `optimizer` that bounds the norm of the update. The matrix of all logarithmic derivatives is stored.
+    The options `momentum`, `proj_reg` and `linear_solver` of `VMC_SR` have no effect.
+    """
+    return AdaptiveSR(H, optimizer, decay=decay, diag_shift=shift, clip=clip, **options)
 
 
 def stop_outside_spectrum(H: Any, down: int, up: int, *, patience: int = 20):

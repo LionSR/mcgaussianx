@@ -5,13 +5,24 @@
 - `NeuralBackflow`: determinants whose orbitals depend on the configuration through any network.
 - `NeuralThermofield`: purified thermal states with such orbitals.
 - `NeuralGaussianPEPS`: Gaussian tensor networks whose tensors depend on the configuration.
-  Its optimization is experimental: runs from different seeds do not agree yet.
+  Its optimization is experimental: without a projection on a symmetry sector, runs from different seeds
+  do not agree.
+- `SymmetryProjected`: a fermionic model, projected on a one-dimensional representation of a symmetry group.
 """
 
 from .backflow import NeuralBackflow
 from .base import Model
 from .kets import KernelModel, KetModel
 from .peps import NeuralGaussianPEPS
+from .symmetry import SymmetryProjected
 from .thermofield import NeuralThermofield
 
-__all__ = ["KernelModel", "KetModel", "Model", "NeuralBackflow", "NeuralGaussianPEPS", "NeuralThermofield"]
+__all__ = [
+    "KernelModel",
+    "KetModel",
+    "Model",
+    "NeuralBackflow",
+    "NeuralGaussianPEPS",
+    "NeuralThermofield",
+    "SymmetryProjected",
+]
