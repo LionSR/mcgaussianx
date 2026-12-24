@@ -1,5 +1,7 @@
 """NetKet matrices and sums over all configurations against expectation values of the same kets."""
 
+import itertools
+
 import gaussianx as ng
 import jax
 import jax.numpy as jnp
@@ -220,3 +222,29 @@ def test_reference_proposals_keep_the_target_distribution():
     state = nk.vqs.MCState(sampler, models.KetModel(ket), n_samples=2**13, n_discard_per_chain=1, sampler_seed=1)
     x = state.samples
     assert 0.7 < chi_squared(x, ket, hi) < 1.3 < 3 < chi_squared(x, slater(float), hi)
+
+
+def test_density_matrix_sums_the_auxiliary_modes_of_a_gaussian_peps():
+    """The kernel equals the explicit sum over all auxiliary occupations, including the fermionic signs."""
+    shape, n, nv = (2, 2), 4, 1
+    m = 4 + 4 * nv
+
+    class Tensors(nn.Module):
+        purified: bool = False
+
+        @nn.compact
+        def __call__(self, x):
+            if self.purified:
+                x = x.reshape(len(x), 4, n)[:, [0, 2]].reshape(len(x), -1)
+            y = jnp.tanh(nn.Dense(5, param_dtype=float)(2.0 * x - 1))
+            return nn.Dense(n * m * (m - 1) // 2, param_dtype=float)(y).reshape(len(x), n, -1)
+
+    density = models.NeuralGaussianPEPO.square(shape, nv, Tensors(), delay=8)
+    ket = models.NeuralGaussianPEPS.square(shape, nv, Tensors(purified=True), n_physical=4, delay=8)
+    variables = density.init(jax.random.key(0), jnp.zeros((1, 4 * n)))
+    x = np.array([[1, 1, 0, 0, 0, 1, 0, 0], [0, 1, 0, 1, 1, 0, 0, 0], [1, 0, 0, 1, 0, 0, 0, 1]], float)
+    a = np.array(list(itertools.product((0.0, 1.0), repeat=2 * n)))
+    full = [np.hstack((np.tile(y[:n], (len(a), 1)), a[:, :n], np.tile(y[n:], (len(a), 1)), a[:, n:])) for y in x]
+    A = np.nan_to_num(np.exp(np.asarray(ket.apply(variables, jnp.asarray(np.stack(full))))))
+    pairs = np.array([[np.concatenate((y, z)) for z in x] for y in x])
+    np.testing.assert_allclose(np.exp(density.apply(variables, jnp.asarray(pairs))), A @ A.conj().T, rtol=1e-10)
