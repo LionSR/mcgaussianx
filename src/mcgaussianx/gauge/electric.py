@@ -6,6 +6,7 @@ from functools import lru_cache
 import jax
 import jax.numpy as jnp
 import numpy as np
+from gaussianx.geometry import forward_laplacian
 from gaussianx.vqs.conditional import Between
 from jax import Array
 
@@ -31,52 +32,56 @@ def laplacian(state: GaugeState | Between, theta: Array) -> Array:
     """
     bra, ket = (state.bra, state.ket) if isinstance(state, Between) else (state, state)
     group = ket.matter.lattice.group
-    origin = jnp.zeros((ket.matter.lattice.n_links, group.dimension), theta.dtype)
-    loops = lambda s: ket.control.log_psi(ket.control.params, group.displace(theta, s))
-    first, second = _along_every_direction(lambda v: _two_derivatives(loops, origin, v)[1:], origin)
+    shape = ket.matter.lattice.n_links, group.dimension
+    size = shape[0] * shape[1]
+    loops = lambda s: ket.control.log_psi(ket.control.params, group.displace(theta, s.reshape(shape)))
+    _, first, second = forward_laplacian(loops, jnp.zeros(size, theta.dtype), jnp.ones(size, theta.dtype))
     # Without a map, one link changes one block of the hopping matrix, and the derivatives have low rank.
     fermions = _local if isinstance(ket.matter.backflow, Identity) else _dense
     for one, two in fermions(bra, ket, theta):
         first, second = first + one, second + two
-    return jnp.sum(second + first**2)
+    return second + jnp.sum(first**2)
 
 
 def _two_derivatives(f: Callable, x: Array, v: Array) -> tuple:
-    """`f(x)` with its first and second derivatives along `v`."""
-    (value, first), (_, second) = jax.jvp(lambda y: jax.jvp(f, (y,), (v,)), (x,), (v,))
-    return value, first, second
+    """The first and second derivatives of `f` at `x` along `v`."""
+    return jax.jvp(lambda y: jax.jvp(f, (y,), (v,))[1], (x,), (v,))
 
 
-def _along_every_direction(f: Callable, origin: Array, batch: int | None = None) -> tuple[Array, ...]:
-    """`f` of every unit vector of the shape of `origin`, stacked to that shape, `batch` of them at a time."""
-    directions = jnp.eye(origin.size, dtype=origin.dtype).reshape(-1, *origin.shape)
-    values = jax.lax.map(f, directions, batch_size=batch or len(directions))
-    return jax.tree.map(lambda v: v.reshape(origin.shape), values)
+def _dense(bra: GaugeState, ket: GaugeState, theta: Array, batch: int = 16) -> list[tuple[Array, Array]]:
+    """The first derivatives and the sum of the second ones, per determinant, for any dependence on the links.
 
-
-def _dense(bra: GaugeState, ket: GaugeState, theta: Array) -> list[tuple[Array, Array]]:
-    """The two derivatives per determinant for orbitals that depend on the links in any way."""
+    All directions at once would need the orbitals of a sample once per link, so `batch` of them are treated together.
+    """
     matter, group = ket.matter, ket.matter.lattice.group
-    origin = jnp.zeros((matter.lattice.n_links, group.dimension), theta.dtype)
+    shape = matter.lattice.n_links, group.dimension
+    size = shape[0] * shape[1]
     scales = [orthonormalizer(f) for f in matter.frames(ket.params, theta)]
 
     def orbitals(s):
-        frames = matter.frames(ket.params, group.displace(theta, s))
+        frames = matter.frames(ket.params, group.displace(theta, s.reshape(shape)))
         return tuple(f @ R for f, R in zip(frames, scales, strict=True))
 
-    left = [_left_inverse(w, v) for w, v in zip(bra.map(bra.params, theta), orbitals(origin), strict=True)]
+    own = orbitals(jnp.zeros(size, theta.dtype))
+    left = [_left_inverse(w, v) for w, v in zip(bra.map(bra.params, theta), own, strict=True)]
 
-    def along(direction):
+    def along(directions):
+        count = len(directions)
+        moved = lambda e: orbitals(e @ directions)
+        _, *derivatives = forward_laplacian(moved, jnp.zeros(count, theta.dtype), jnp.ones(count, theta.dtype))
         values = []
-        for X, W, d, dd in zip(left, *_two_derivatives(orbitals, origin, direction), strict=True):
+        for X, W, d, dd in zip(left, own, *derivatives, strict=True):
             A, B = W.conj().T @ d, X @ d
-            one = jnp.trace(B) - jnp.trace(A).real
-            two = jnp.sum(X * dd.T) - jnp.sum(B * B.T) - jnp.sum(W.conj() * dd).real - jnp.sum(jnp.abs(d) ** 2)
-            values.append((one, two + jnp.sum(jnp.abs(A + A.conj().T) ** 2) / 2))
+            one = jnp.trace(B, axis1=1, axis2=2) - jnp.trace(A, axis1=1, axis2=2).real
+            two = jnp.sum(X * dd.T) - jnp.sum(B * B.mT) - jnp.sum(W.conj() * dd).real - jnp.sum(jnp.abs(d) ** 2)
+            values.append((one, two + jnp.sum(jnp.abs(A + A.conj().mT) ** 2) / 2))
         return values
 
-    # All directions at once would need the orbitals of a sample once per link.
-    return _along_every_direction(along, origin, batch=16)
+    # Rows of zeros fill the last batch and add nothing.
+    batch = min(batch, size)
+    count = -(-size // batch)
+    values = jax.lax.map(along, jnp.eye(count * batch, size, dtype=theta.dtype).reshape(count, batch, size))
+    return [(one.ravel()[:size], jnp.sum(two)) for one, two in values]
 
 
 def _left_inverse(bra: Array, orbitals: Array) -> Array:
@@ -150,10 +155,11 @@ def _local(bra: GaugeState, ket: GaugeState, theta: Array) -> list[tuple[Array, 
 
         one, two = traces(outer(right, left))
         norm_one, norm_two = traces(outer(right, own))
-        change = jnp.einsum("pq,rt,tqlij->prlij", a.conj(), a, outer(right, right), optimize=True)
+        change = jnp.einsum("rt,tqlij->rqlij", a, outer(right, right))
+        change = jnp.einsum("pq,rqlij->prlij", a.conj(), change)
         outside = bare - outer(own, own)
         outside = jnp.einsum("lsij,prljk,lskm,prlmi->ls", slope, outside, slope, change, optimize=True)
-        values.append((one - norm_one.real, two - norm_two.real - outside.real))
+        values.append(((one - norm_one.real).ravel(), jnp.sum(two - norm_two.real - outside.real)))
     return values
 
 
@@ -163,7 +169,7 @@ def _hopping_derivatives(group, theta: Array) -> tuple[Array, Array]:
 
     def blocks(link):
         U = lambda s: group.matrix(group.displace(link, s)) / BOUND
-        first, second = jax.vmap(lambda v: _two_derivatives(U, origin, v)[1:])(jnp.eye(origin.size, dtype=origin.dtype))
+        first, second = jax.vmap(lambda v: _two_derivatives(U, origin, v))(jnp.eye(origin.size, dtype=origin.dtype))
         zero = jnp.zeros_like(first)
         return [jnp.block([[zero, k], [jnp.matrix_transpose(k.conj()), zero]]) for k in (first, second)]
 

@@ -25,6 +25,8 @@ from typing import Any, NamedTuple
 import jax
 import jax.numpy as jnp
 from jax import Array
+from jax.extend.core import jaxpr_as_fun
+from jax.interpreters.partial_eval import partial_eval_jaxpr_nounits
 
 from .moves import Move
 
@@ -60,23 +62,39 @@ class Block:
 
     def advance(self, state: Any, scale: Array, x: Any, log_p: Array, key: Array):
         """Apply the block to one chain; return the position, its log-probability and the acceptance."""
+        start = x if self.on is None else x[self.on]
+
+        def log_density(value):
+            return state.log_probability(self.replace(x, value))
+
+        if self.on is not None:
+            log_density = _specialize(lambda s, v: s[0].log_probability(self.replace(s[1], v)), (state, x), start)
 
         def attempt(carry, key):
-            x, log_p = carry
+            value, log_p = carry
             propose_key, accept_key = jax.random.split(key)
-            value = x if self.on is None else x[self.on]
-            value, correction = self.move.propose(
-                propose_key, value, scale, lambda v: state.log_probability(self.replace(x, v))
-            )
-            new = self.replace(x, value)
-            log_new = state.log_probability(new)
+            new, correction = self.move.propose(propose_key, value, scale, log_density)
+            log_new = log_density(new)
             # A comparison with an undefined probability is false, so such proposals are rejected.
             accept = -jax.random.exponential(accept_key, (), log_p.dtype) < log_new - log_p + correction
-            x = jax.tree.map(lambda a, b: jnp.where(accept, a, b), new, x)
-            return (x, jnp.where(accept, log_new, log_p)), accept
+            value = jax.tree.map(lambda a, b: jnp.where(accept, a, b), new, value)
+            return (value, jnp.where(accept, log_new, log_p)), accept
 
-        (x, log_p), accepted = jax.lax.scan(attempt, (x, log_p), jax.random.split(key, self.repeat))
-        return x, log_p, jnp.mean(accepted, dtype=log_p.dtype)
+        (value, log_p), accepted = jax.lax.scan(attempt, (start, log_p), jax.random.split(key, self.repeat))
+        return self.replace(x, value), log_p, jnp.mean(accepted, dtype=log_p.dtype)
+
+
+def _specialize(f: Callable, fixed: Any, y: Any) -> Callable:
+    """`f(fixed, .)` with everything that depends only on `fixed` computed now, for arguments like `y`.
+
+    The determinants of a move of the fermions, for example, need the hopping matrix of the links only once.
+    """
+    closed, shape = jax.make_jaxpr(f, return_shape=True)(fixed, y)
+    leaves, out = jax.tree.leaves(fixed), jax.tree.structure(shape)
+    unknown = [False] * len(leaves) + [True] * len(jax.tree.leaves(y))
+    known, rest, _, _ = partial_eval_jaxpr_nounits(closed, unknown, instantiate=True)
+    saved = jaxpr_as_fun(known)(*leaves)
+    return lambda y: jax.tree.unflatten(out, jaxpr_as_fun(rest)(*saved, *jax.tree.leaves(y)))
 
 
 def _positions(state: Any, x: Any) -> Any:

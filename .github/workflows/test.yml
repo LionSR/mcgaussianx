@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        file: [fields, sampling, optimize, netket, thermofield, gauge]
+        file: [fields, sampling, optimize, joint, netket, thermofield, gauge]
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v7

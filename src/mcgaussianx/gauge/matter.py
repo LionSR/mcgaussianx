@@ -34,8 +34,22 @@ def chebyshev(hop: Callable, start: Array, length: int, pick: Callable) -> Array
 
 
 def covariant_orbitals(coefficients: Array, hop: Callable, start: Array) -> Array:
-    r"""Columns of $\sum_nc_nT_n(h/b)D$, not normalized, with the arguments of `chebyshev`."""
-    return jnp.tensordot(coefficients, chebyshev(hop, start, len(coefficients), lambda v: v), 1)
+    r"""Columns of $\sum_nc_nT_n(h/b)D$, not normalized, with the arguments of `chebyshev`.
+
+    Every $c_n$ is a number, or an array that broadcasts to $D$ and multiplies it entry by entry.
+    """
+    total = coefficients[0] * start
+    if len(coefficients) == 1:
+        return total
+
+    # The sum is formed on the way. Storing all $T_nD$ first takes about twice the time on a GPU.
+    def step(carry, c):
+        before, now, total = carry
+        new = 2 / BOUND * hop(now) - before
+        return (now, new, total + c * new), None
+
+    first = hop(start) / BOUND
+    return jax.lax.scan(step, (start, first, total + coefficients[1] * first), coefficients[2:])[0][2]
 
 
 def orthonormalizer(frame: Array) -> Array:

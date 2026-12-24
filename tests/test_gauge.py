@@ -237,6 +237,7 @@ def test_electric_energy_with_and_without_low_rank(group, canted):
     theta = lattice.random(jax.random.key(4), (1,))[0]
     for a, b in ((bra, ket), (ket, ket)):
         low_rank, dense = (jax.jit(f)(a, b, theta) for f in (electric._local, electric._dense))
+        # Per determinant: the first derivative along every direction, and the sum of the second ones.
         jax.tree.map(lambda x, y: np.testing.assert_allclose(x, y, atol=1e-10), low_rank, dense)
 
 

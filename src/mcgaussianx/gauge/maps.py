@@ -59,6 +59,13 @@ def real_parts(lattice: GaugeLattice, traces: Array) -> tuple[Array, ...]:
 def convolve(kernel: Array, image: Array) -> Array:
     """Periodic convolution of `image[channel, x, y]`."""
     pad = kernel.shape[-1] // 2
+    if image.dtype == jnp.float32:
+        # The derivatives of a batched convolution take ten times longer on a GPU than those of a matrix product.
+        sites = np.pad(np.arange(image[0].size).reshape(image.shape[1:]), pad, mode="wrap")
+        windows = np.lib.stride_tricks.sliding_window_view(sites, kernel.shape[2:])
+        near = windows.reshape(image[0].size, -1).T
+        inputs = image.reshape(len(image), -1)[:, near].reshape(-1, image[0].size)
+        return (kernel.reshape(len(kernel), -1) @ inputs).reshape(-1, *image.shape[1:])
     image = jnp.pad(image, ((0, 0), (pad, pad), (pad, pad)), mode="wrap")
     return jax.lax.conv_general_dilated(image[None], kernel, (1, 1), "VALID")[0]
 
