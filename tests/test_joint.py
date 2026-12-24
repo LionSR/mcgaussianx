@@ -7,8 +7,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from gaussianx.operator.local import local_value
-from gaussianx.vqs.conditional import Amplitude, Conditional, FermiGibbs, PairTarget
+from gaussianx.operator.local import Diagonal, Hopping, Kinetic, local_value
+from gaussianx.vqs.conditional import Amplitude, Conditional, FermiGibbs, PairTarget, SqueezedTarget
 
 import mcgaussianx as mc
 from mcgaussianx.gauge import SU2, U1, GaugeBackflow, GaugeLattice, GaugeMatter, KogutSusskind
@@ -116,3 +116,45 @@ def test_paired_state_factor_and_refusals():
         mc.sample_both(state)
     with pytest.raises(TypeError, match="FermiGibbs"):
         mc.sample_both(Conditional(state.control, FermiGibbs(jnp.eye(2)), a, pairing))
+
+
+def polaron(params, n):
+    """Displacement and squeezing of two oscillators that depend on the occupations in a nonlinear way."""
+    s = 2.0 * n - 1
+    return jnp.tanh(params["mean"] @ s), jnp.eye(2) + 0.3 * jnp.outer(jnp.tanh(params["root"] @ s), s)
+
+
+def test_mean_over_coordinates_is_wicks_theorem_for_bosons():
+    """One electron on two sites with an oscillator on each: energy with the coordinates traced, and on a grid."""
+    key = jax.random.key(0)
+    params = {k: jax.random.normal(j, (2, 2)) for k, j in zip(("mean", "root"), jax.random.split(key), strict=True)}
+    control = Amplitude(jnp.array([0.3, -0.2]), lambda q, n: q @ n)
+    state = Conditional(control, SqueezedTarget(), params, polaron)
+    bonds, t = jnp.array([[0, 1], [1, 0]]), jnp.full(2, -0.7)
+    H = (
+        Hopping(t, bonds),
+        Diagonal(lambda n, m: jnp.sum(m["xx"] + m["pp"] - 2) / 4 + 0.6 * m["x"] @ n),
+    )
+    n = jnp.array([[1, 0], [0, 1]])
+    p = jnp.exp(jax.vmap(state.log_probability)(n))
+    traced = p @ local_value(H, state, n) / jnp.sum(p)
+
+    joint = mc.sample_both(state, on="phonon", x="fermion")
+    H = (
+        mc.hopping(bonds, lambda t, c: t, t),
+        Kinetic(jnp.ones(2), lambda c, s: {**c, "phonon": c["phonon"] + s}),
+        Diagonal(lambda c, m: jnp.sum(c["phonon"] ** 2 - 2) / 4 + 0.6 * c["phonon"] @ c["fermion"]),
+    )
+    line = jnp.linspace(-12, 12, 81)
+    q = jnp.stack(jnp.meshgrid(line, line, indexing="ij"), -1).reshape(-1, 2)
+    x = {"fermion": jnp.repeat(n, len(q), axis=0), "phonon": jnp.tile(q, (2, 1))}
+    weight = jnp.exp(jax.vmap(joint.log_probability)(x))
+    np.testing.assert_allclose(jnp.sum(weight) * (line[1] - line[0]) ** 2, jnp.sum(p), rtol=1e-10)
+    np.testing.assert_allclose(weight @ local_value(H, joint, x) / jnp.sum(weight), traced, rtol=1e-9)
+
+    # A backflow that shifts the scaled coordinates by a constant moves the mean.
+    moved = mc.sample_both(state, on="phonon", x="fermion", backflow=lambda u, c, y: u, params=jnp.array([0.5, 0.1]))
+    c = {"fermion": n[0], "phonon": q[3000]}
+    mean, root = polaron(params, n[0])
+    expected = SqueezedTarget.log_amplitude((mean - jnp.linalg.solve(root.mT, moved.params["network"]), root), q[3000])
+    np.testing.assert_allclose(moved.log_psi(moved.params, c), control.log_psi(control.params, n[0]) + expected)

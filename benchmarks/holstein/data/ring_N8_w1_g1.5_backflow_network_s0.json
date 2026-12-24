@@ -1,0 +1,37 @@
+[
+ {
+  "model": "ring",
+  "sites": 8,
+  "omega": 1.0,
+  "g": 1.5,
+  "exact_steps": 200,
+  "state": "polaron",
+  "seed": 0,
+  "energy": -6.860582380201206,
+  "seconds": 109.0
+ },
+ {
+  "model": "ring",
+  "sites": 8,
+  "omega": 1.0,
+  "g": 1.5,
+  "exact_steps": 200,
+  "width": 16,
+  "chains": 1024,
+  "steps": 150,
+  "draws": 2,
+  "state": "backflow",
+  "seed": 0,
+  "electrons": "network",
+  "energy": -6.8880331987399055,
+  "energy_error": 8.54753125552249e-05,
+  "energy_rhat": 1.000004637083065,
+  "variance": 0.0029925421954778665,
+  "acceptance": [
+   0.506,
+   0.299,
+   0.749
+  ],
+  "seconds": 109.0
+ }
+]
