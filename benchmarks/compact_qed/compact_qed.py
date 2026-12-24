@@ -174,7 +174,11 @@ def collect_density(rows: list[dict], data: Path) -> None:
         if r["mu"] == 0:
             energies = fixed.setdefault((r["L"], r["g2"], r["mass"]), {})
             energies[r["imbalance"]] = min(r["energy"], energies.get(r["imbalance"], np.inf))
-    lowest = lambda energies, mu: min(((e - abs(mu) * n / 2, n) for n, e in energies.items()), default=("", ""))
+
+    def lowest(energies, mu):
+        # Exchanging the species reverses the imbalance, so the states with a positive one also serve a negative mu.
+        return min(((e - abs(mu) * n / 2, n if mu > 0 else -n) for n, e in energies.items()), default=("", ""))
+
     names = [
         "L",
         "g2",
@@ -286,6 +290,8 @@ if __name__ == "__main__":
             parser.error("finite_density needs --mu or --imbalance, and the other models have neither")
         if args.mass and args.model != "finite_density":
             parser.error("only finite_density has a mass")
+        if args.imbalance is not None and (args.L % 2 or args.imbalance >= args.L**2):
+            parser.error("a fixed imbalance needs an even L and at least one fermion of each species")
         if (args.imbalance or 0) > 4 and args.L % 4:
             parser.error("an imbalance above 4 needs L divisible by 4")
     with jax.enable_x64():
