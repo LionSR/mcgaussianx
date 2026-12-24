@@ -25,12 +25,14 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 import numpy as np
+from gaussianx.quadrature import QuadratureGrid
 from jax import Array
 
 from ..moves import shift
 from ..sampling import Block, Metropolis
+from ..statistics import estimate
 
-__all__ = ["Heights", "PeriodicGaussian", "PlaquetteModes", "Windings", "split_field"]
+__all__ = ["Heights", "PeriodicGaussian", "PlaquetteModes", "Windings", "log_wilson_loop", "split_field"]
 
 
 @dataclass(frozen=True)
@@ -89,9 +91,19 @@ def _mean_and_covariance(weights: Array, power: Array) -> tuple[Array, Array]:
 
 @lru_cache
 def _sampler(shape: tuple[int, int]) -> Metropolis:
-    """Moves of one height by one. The compiled chains are tied to this object, so there is one per shape."""
+    """Moves of one height, of a whole row or column, and of a rectangle at the origin, all by one.
+
+    A row of equal heights is a pair of closed electric lines around the torus, which is likely next to a string between
+    charges but many single moves away. The rectangles are the loops of `log_wilson_loop`. The compiled chains are
+    tied to this object, so there is one per shape.
+    """
     sites = shape[0] * shape[1]
-    return Metropolis([Block(shift(np.eye(sites).reshape(-1, *shape)), repeat=sites)])
+    index = np.indices(shape)
+    lines = [index[axis] == n for axis in (0, 1) for n in range(shape[axis])]
+    sides = [range(1, max(n // 2, 1) + 1) for n in shape]
+    rectangles = [(index[0] < a) & (index[1] < b) for a in sides[0] for b in sides[1]]
+    single = Block(shift(np.eye(sites).reshape(-1, *shape)), repeat=sites)
+    return Metropolis([single, *(Block(shift(np.array(v, float)), repeat=len(v)) for v in (lines, rectangles))])
 
 
 def _enumerate(shape: tuple[int, int], signs: list[tuple[int, int]], translations: bool) -> tuple[Array, Array]:
@@ -179,7 +191,12 @@ class Heights:
         return Moments(mean, jnp.pi**2 / 4 * covariance * slope.conj()[:, None] * slope)
 
     def loops(self, state: "PeriodicGaussian", loop: Array) -> Array:
-        """Expectation value of the cosine of the flux through every translation of `loop`."""
+        r"""Expectation value of the cosine of the flux through every translation of `loop`.
+
+        The sum is dominated by heights near half the loop. Configurations that are complete for the norm, or
+        drawn from the state, rarely contain them for large loops, which then come out too small. For real $\gamma$, use
+        `log_wilson_loop`.
+        """
         kernel = 1 / state.gamma.conj()
         overlap = state.modes.correlate(state.epsilon - self.m, kernel, loop)
         own = state.modes.correlate(loop, kernel, loop)[0, 0]
@@ -298,3 +315,33 @@ def split_field(electric: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     potential = (ahead[0] * spectrum[1] - ahead[1] * spectrum[0]) / square
     curl = np.stack((-ahead[1].conj() * potential, ahead[0].conj() * potential))
     return np.fft.ifft2(potential).real, np.fft.ifft2(spectrum - curl).real
+
+
+def log_wilson_loop(
+    state: PeriodicGaussian, loop: Array, key: Array, *, nodes: int = 32, chains: int = 128, draws: int = 64
+) -> tuple[Array, Array]:
+    r"""Logarithm of the expectation value of the flux through `loop` $c$, and its statistical error, for real $\gamma$.
+
+    A shift of the heights gives $W=e^{-\pi cKc/4}Z(\epsilon+c/2)/Z(\epsilon)$ with $K_k=1/\gamma_k$, where $Z(\epsilon)$ is the
+    norm for the offsets $\epsilon$. The logarithm of the ratio is the integral of $-2\pi\langle c\,K(\epsilon+\lambda c-m)\rangle$ over
+    $\lambda$ from 0 to 1/2, and every value comes from chains of its own state. The points of the quadrature are dense near
+    1/2, where the heights change from 0 to $c$.
+    """
+    if jnp.any(state.gamma.imag != 0):
+        raise ValueError("The integral over the offsets needs real gamma.")
+    kernel, sampler = 1 / state.gamma.real, _sampler(state.modes.shape)
+    correlate = lambda x: state.modes.correlate(x, kernel, loop)[0, 0].real
+    grid = QuadratureGrid.gauss_legendre(nodes)
+    ends, weights = (1 - (1 - grid.nodes) ** 2) / 2, grid.weights * (1 - grid.nodes)
+    total, variance = -jnp.pi / 4 * correlate(loop), 0.0
+    for end, weight, k in zip(ends, weights, jax.random.split(key, nodes), strict=True):
+        moved = PeriodicGaussian(state.modes, state.gamma, state.epsilon + end * loop)
+        start = jnp.zeros((chains, *state.modes.shape), state.epsilon.dtype)
+        # Near the end of the integral the heights 0 and c are about equally likely.
+        if end > 0.45:
+            start = start.at[::2].set(loop)
+        run = sampler.warmup(moved, sampler.init(k, moved, start), 100)
+        _, m = sampler.run(moved, run, draws)
+        slope = estimate(-2 * jnp.pi * jax.vmap(jax.vmap(correlate))(moved.epsilon - m))
+        total, variance = total + weight * slope.mean, variance + (weight * slope.error) ** 2
+    return total, jnp.sqrt(variance)

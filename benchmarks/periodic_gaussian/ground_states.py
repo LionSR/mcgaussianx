@@ -17,6 +17,8 @@ from quenches import configurations, ground_state, read_page, string, tick_axis
 from scipy.optimize import minimize_scalar
 from scipy.special import mathieu_a
 
+from mcgaussianx.gauge import Windings, log_wilson_loop
+
 HERE = Path(__file__).parent
 
 
@@ -44,31 +46,42 @@ def sizes(g2: float) -> tuple[int, int, int]:
 
 
 def lattice(args) -> None:
-    """All quantities at one coupling, one row each."""
-    key, rows = jax.random.key(args.seed), []
+    """All quantities at one coupling, one row each, and the parameters of every state in a second file."""
+    key, rows, states = jax.random.key(args.seed), [], []
 
     def solve(L, distance, k):
         epsilon, coulomb = string(L, distance)
         state, _, force = ground_state(L, args.g2, epsilon, jax.random.fold_in(key, 100 * L + distance), args.size, 0.2)
         # New configurations, so that the energy is not lowered by the noise of those it was minimized with.
         c, _ = configurations(state, jax.random.fold_in(key, k), args.size, 0.2)
+        states.extend([args.g2, L, distance, i, v] for i, v in enumerate(np.asarray(state.gamma.real)))
         return state, c, float(state.energy(c, args.g2)) + args.g2 / 2 * float(np.sum(coulomb**2)), force
+
+    def loop(state, c, a, b):
+        """The logarithm of the Wilson loop and its error. Sums over heights need the integral, see `Heights.loops`."""
+        area = jnp.zeros(state.modes.shape).at[:a, :b].set(1.0)
+        if isinstance(c, Windings):
+            return float(jnp.log(jnp.mean(c.loops(state, area)))), 0.0
+        return tuple(map(float, log_wilson_loop(state, area, jax.random.fold_in(key, 1000 * a + b))))
 
     for L in dict.fromkeys((*sizes(args.g2), 8)):
         state, c, energy, force = solve(L, 0, L)
-        rows.append([args.g2, L, "energy", 0, 0, energy, type(c).__name__, len(c.log_count), force])
+        rows.append([args.g2, L, "energy", 0, 0, energy, type(c).__name__, len(c.log_count), force, ""])
+        print(rows[-1], flush=True)
         if max(*sizes(args.g2), 8) == L:
             for a in range(1, L // 2 + 1):
                 for b in range(a, min(a + 1, L // 2) + 1):
-                    W = jnp.mean(c.loops(state, jnp.zeros((L, L)).at[:a, :b].set(1.0)))
-                    rows.append([args.g2, L, "loop", a, b, float(W), type(c).__name__, len(c.log_count), force])
-        print(rows[-1], flush=True)
+                    value, error = loop(state, c, a, b)
+                    rows.append([args.g2, L, "log_loop", a, b, value, type(c).__name__, len(c.log_count), force, error])
+                    print(rows[-1], flush=True)
     for d in range(1, 5):
         _, c, energy, force = solve(8, d, 50 + d)
-        rows.append([args.g2, 8, "energy", d, 0, energy, type(c).__name__, len(c.log_count), force])
+        rows.append([args.g2, 8, "energy", d, 0, energy, type(c).__name__, len(c.log_count), force, ""])
         print(rows[-1], flush=True)
-    names = ["g2", "L", "quantity", "a", "b", "value", "sum", "configurations", "force"]
+    names = ["g2", "L", "quantity", "a", "b", "value", "sum", "configurations", "force", "error"]
     ex.write_rows(args.out / f"lattice_{args.g2:g}_s{args.seed}.csv", rows, names)
+    names = ["g2", "L", "distance", "momentum", "gamma"]
+    ex.write_rows(args.out / f"states_{args.g2:g}_s{args.seed}.csv", states, names)
 
 
 def collect(args) -> None:
@@ -84,20 +97,18 @@ def collect(args) -> None:
         slope, limit = np.polyfit(1 / L**2.0, [E[n, 0] / n**2 for n in L], 1)
         V = np.array([E[8, d] - E[8, 0] for d in range(1, 5)])
         potential = np.linalg.lstsq(np.stack((np.arange(1, 5), coulomb), 1), V)[0]
-        loops = np.array([(int(r["a"]), int(r["b"]), float(r["value"])) for r in rows if r["quantity"] == "loop"])
-        a, b, W = loops.T
+        loops = np.array([(int(r["a"]), int(r["b"]), float(r["value"])) for r in rows if r["quantity"] == "log_loop"])
+        a, b, log_W = loops.T
         design = np.stack((-a * b, -2 * (a + b), np.ones(len(a))), 1)
-        wilson = np.linalg.lstsq(design, np.log(W))[0]
-        large = W > 1e-4  # the smallest loops are the noisiest
-        sigma_large = np.linalg.lstsq(design[large], np.log(W[large]))[0][0] if large.sum() > 3 else np.nan
+        wilson = np.linalg.lstsq(design, log_W)[0]
         largest = max(float(r["force"]) for r in rows)
-        out.append([g2, seed, limit, slope, *V, *potential, *wilson, sigma_large, largest])
+        out.append([g2, seed, limit, slope, *V, *potential, *wilson, largest])
     everything.sort(key=lambda r: (r[0], r[1]))
     out.sort()
     names = ["g2", "seed", "energy", "slope", *(f"V{d}" for d in range(1, 5))]
-    names += ["sigma_potential", "b", "sigma_loops", "perimeter", "constant", "sigma_large_loops", "largest_force"]
+    names += ["sigma_potential", "b", "sigma_loops", "perimeter", "constant", "largest_force"]
     ex.write_rows(args.out / "ground_states.csv", out, names)
-    names = ["g2", "seed", "L", "quantity", "a", "b", "value", "sum", "configurations", "force"]
+    names = ["g2", "seed", "L", "quantity", "a", "b", "value", "sum", "configurations", "force", "error"]
     ex.write_rows(args.out / "lattice.csv", everything, names)
     for seed in sorted({r[1] for r in out}):
         weak_coupling([(r[0], r[10]) for r in out if r[1] == seed or (r[1] == 0 and r[0] <= 0.6)], f"seed {seed}")

@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from gaussianx.dynamics import diffeqsolve
 
-from mcgaussianx.gauge import Heights, PeriodicGaussian, PlaquetteModes, Windings, split_field
+from mcgaussianx.gauge import Heights, PeriodicGaussian, PlaquetteModes, Windings, log_wilson_loop, split_field
 
 G2, CUTOFF = 1.3, 6
 STRING = np.zeros((2, 2, 2))
@@ -53,6 +53,12 @@ def case(charges):
     epsilon = split_field(STRING)[0] if charges else np.zeros((2, 2))
     gamma = np.array([0.8 + 0.3j, 1.1 - 0.4j, 0.9 + 0.2j])
     return epsilon, gamma, PeriodicGaussian(PlaquetteModes((2, 2)), jnp.asarray(gamma), jnp.asarray(epsilon))
+
+
+def full_sum():
+    """All heights of 3x3 plaquettes from -2 to 2, with the last one zero."""
+    m = np.indices((5,) * 8).reshape(8, -1).T - 2
+    return Heights(jnp.asarray(np.pad(m, ((0, 0), (0, 1))).reshape(-1, 3, 3), float), jnp.zeros(len(m)))
 
 
 def lists():
@@ -127,8 +133,7 @@ def test_a_sample_completes_a_short_list():
     modes = PlaquetteModes((3, 3))
     epsilon = jnp.asarray(split_field(np.eye(1, 18).reshape(2, 3, 3))[0])
     state = PeriodicGaussian(modes, jnp.asarray([0.6 + 0.1j, 0.7, 0.65, 0.6 - 0.1j]), epsilon)
-    m = np.indices((5,) * 8).reshape(8, -1).T - 2
-    full = Heights(jnp.asarray(np.pad(m, ((0, 0), (0, 1))).reshape(-1, 3, 3), float), jnp.zeros(len(m)))
+    full = full_sum()
     short = Heights.enumerate((3, 3), 2, translations=False)
     sample = Heights.sample(state, jax.random.key(0), chains=256, draws=64)
     E = state.energy(full, G2)
@@ -136,3 +141,18 @@ def test_a_sample_completes_a_short_list():
     completed = error(short.extended(state, sample))
     assert completed < 0.1 * error(short)
     assert completed < 0.003 * E
+
+
+@pytest.mark.parametrize("charges", [False, True])
+def test_large_loops_against_the_full_sum(charges):
+    """A sample from the state misses the heights that dominate a large loop, and the integral does not."""
+    modes = PlaquetteModes((3, 3))
+    epsilon = split_field(np.eye(1, 18).reshape(2, 3, 3))[0] if charges else np.zeros((3, 3))
+    state = PeriodicGaussian(modes, jnp.asarray([0.42, 0.45, 0.4, 0.44]) + 0j, jnp.asarray(epsilon))
+    full = full_sum()
+    loop = jnp.zeros((3, 3)).at[:2, :2].set(1.0)
+    exact = jnp.log(full.loops(state, loop)[0, 0])
+    value, error = log_wilson_loop(state, loop, jax.random.key(0), nodes=16)
+    assert exact < -5
+    assert error < 0.05
+    np.testing.assert_allclose(value, exact, atol=4 * error + 0.01)

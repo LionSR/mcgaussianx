@@ -24,7 +24,7 @@ from .hamiltonian import KogutSusskind
 from .lattice import GaugeLattice
 from .maps import Identity, LinkMap, Smearing
 from .matter import GaugeMatter, covariant_orbitals
-from .periodic import Heights, PeriodicGaussian, PlaquetteModes, Windings, split_field
+from .periodic import Heights, PeriodicGaussian, PlaquetteModes, Windings, log_wilson_loop, split_field
 
 __all__ = [
     "SU2",
@@ -42,5 +42,6 @@ __all__ = [
     "Windings",
     "covariant_orbitals",
     "laplacian",
+    "log_wilson_loop",
     "split_field",
 ]

@@ -61,15 +61,17 @@ def configurations(state: PeriodicGaussian, key: jax.Array, size: int, strict: f
         return _box(shape), always
     if volume <= 64:
         # At strong coupling excited heights are rare, and a sample would miss most momenta of the metric.
-        c = Heights.enumerate(shape, 3, translations=not charged)
-        if highest_order(c, state) < LIMITS[highest_order] / strict / 2:
-            return c, highest_order
+        # Next to a string between charges, whole columns of heights matter too. The list does not contain them, and
+        # minimizing the energy of the list alone would make them likely.
+        if not charged:
+            c = Heights.enumerate(shape, 3)
+            if highest_order(c, state) < LIMITS[highest_order] / strict / 2:
+                return c, highest_order
         sample = Heights.sample(state, key, chains=512, draws=size // 512)
         order = jnp.sum(jnp.abs(sample.m - jnp.median(sample.m, axis=(1, 2), keepdims=True)), (1, 2))
         # The list helps as long as a good part of the weight is inside it.
         if jnp.mean(order <= 3) > 0.05:
-            c = c if charged else Heights.enumerate(shape, 3, translations=False)
-            return c.extended(state, sample), lost_rest
+            return Heights.enumerate(shape, 3, translations=False).extended(state, sample), lost_rest
         return sample, lost_samples
     return Heights.sample(state, key, chains=512, draws=size // 512), lost_samples
 
