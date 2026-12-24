@@ -1,7 +1,9 @@
 """Neural Gaussian PEPS for the periodic Hubbard model at U/t = 8, arXiv:2611.26604.
 
 A residual convolutional network maps the occupations to the pairing matrix of every site.
-The energies are not projected on lattice symmetries, unlike those of Table G1.
+The paper reports the 16 x 4 lattice; the default 4 x 4 lattice and the `square` grid are not from it.
+By default the energies are not projected on lattice symmetries, unlike those of Table G1; the options
+`rotation`, `reflections` and `spin_flip` of `Point` add a projection.
 
     python reproduce_2611_26604.py --grid test
     python reproduce_2611_26604.py --grid square --shard 0 2
@@ -34,27 +36,48 @@ class Point(ex.Config):
     blocks: int = 4
     last_scale: float = 0.1
     """Factor on the last convolution of every residual block at initialization."""
+    head_scale: float = 1.0
+    """Factor on the weights of the affine head at initialization. Zero gives a Gaussian state, fixed by the biases."""
+    head_bias: float = 0.0
+    """Standard deviation of the biases of the affine head at initialization, zero in the paper."""
+    start_beta: float = 0.0
+    """If positive, the biases of the affine head start from the Gaussian state of free electrons with pair
+    amplitudes exp(-start_beta * band energy / 2), instead of the biases set by `head_bias`. This is not in
+    the paper."""
+    start_d: float = 0.0
+    """Multiplies these pair amplitudes by 1 + start_d (cos kx - cos ky), which mixes in d-wave pairs."""
+    rotation: int = 0
+    """Eigenvalue 1 or -1 of the rotation by 90 degrees on which the state is projected; 0 for no projection."""
+    reflections: tuple[int, int] = (0, 0)
+    """The same for the reflections x -> -x and y -> -y."""
+    spin_flip: int = 0
+    """The same for the exchange of the two spins, which needs equal numbers. A singlet of 2 n electrons has (-1)^n."""
     steps: int = 1000
     samples: int = 2048
     """Also the number of Markov chains, which persist through the optimization."""
-    sweeps: int = 4
-    """Proposals per site between two optimization steps."""
-    rate: float = 0.01
-    """Learning rate, equal to half the imaginary-time step. It must stay well below the inverse width of
-    the energy spectrum, which is about 0.01 here; the paper states only the bound on the update."""
+    sweeps: int = 16
+    """Proposals per site between two optimization steps, as in the 4 x 4 example of the authors' code."""
+    thermal: int = 4096
+    """Proposals per chain before the first optimization step, as in the authors' code."""
+    rate: float = 1.0
+    """Learning rate. At this value `step_norm` limits almost every update, as in the paper."""
     step_norm: float = 0.5
     """Largest Euclidean norm of a parameter update, C0 in Eq. (D1)."""
     decay_start: int = 1000
     decay_scale: float = 1500.0
-    diag_shift: float = 1e-3
-    momentum: float = 0.95
+    shift: float = 1e-3
+    """Regularization in units of the mean eigenvalue of the metric. The paper stops an iterative solver instead."""
+    decay: tuple[float, float] = (0.95, 0.995)
     clip: float = 5.0
     """Bound on the local energies in the gradient, in standard deviations."""
-    delay: int = 8
-    """Delay slots of the contraction. The paper uses 16 to 20 on 16 x 4; more slots cost time on every step."""
-    renew_every: int = 10
+    delay: int = 1
+    """Delay slots of the contraction. With one slot every region pairs all of its closed modes. The paper uses
+    a pivot threshold and 16 to 20 slots on 16 x 4."""
+    renew_every: int = 0
     """Steps between two renewals of some chains at random configurations; 0 keeps all chains."""
     renew_share: float = 0.1
+    chunk: int = 2048
+    """Configurations contracted together. A quarter of this number is differentiated together."""
     seed: int = 0
     validation: int = 2**16
 
@@ -74,6 +97,9 @@ class ResidualCNN(nn.Module):
     n_virtual: int
     blocks: int
     last_scale: float
+    head_scale: float = 1.0
+    head_bias: float = 0.0
+    start: tuple[float, ...] | None = None
 
     @nn.compact
     def __call__(self, x):
@@ -94,8 +120,80 @@ class ResidualCNN(nn.Module):
             z = y / jnp.sqrt(jnp.mean(y**2, axis=(1, 2, 3), keepdims=True) + 1e-6)
             z = convolve(nn.gelu(z))
             y = y + convolve(nn.gelu(z), kernel_init=scaled)
-        y = nn.Dense(width, **f64)(y / (self.blocks + 1) ** 0.5)
+        head = nn.initializers.variance_scaling(self.head_scale**2, "fan_in", "truncated_normal")
+        bias = nn.initializers.normal(self.head_bias)
+        if self.start is not None:
+            bias = lambda key, shape, dtype: jnp.asarray(self.start, dtype)
+        y = nn.Dense(width, kernel_init=head, bias_init=bias, **f64)(y / (self.blocks + 1) ** 0.5)
         return y.reshape(len(y), -1, width)
+
+
+def free_tensor(p: Point) -> tuple[float, ...]:
+    r"""Entries of the site tensor whose pair amplitudes are $e^{-\beta\epsilon_k/2}$ for `start_beta`.
+
+    Two virtual modes per bond suffice for a good fit; further modes start decoupled.
+    """
+    used = 2
+    if p.n_virtual < used:
+        raise ValueError("`start_beta` needs at least two virtual modes per bond")
+    m = 2 + 4 * used
+    i, j = np.triu_indices(m, 1)
+    k = np.stack([g.ravel() for g in np.meshgrid(*(2 * np.pi * np.arange(n) / n for n in p.shape), indexing="ij")])
+    target = jnp.exp(p.start_beta * jnp.sum(jnp.cos(k), axis=0)) * (1 + p.start_d * (jnp.cos(k[0]) - jnp.cos(k[1])))
+    bonds = np.zeros((k.shape[1], 4 * used, 4 * used), complex)
+    for axis in range(2):
+        low, high = (np.arange(used) + leg * used for leg in (2 * axis, 2 * axis + 1))
+        bonds[:, high, low] = np.exp(1j * k[axis])[:, None]
+        bonds[:, low, high] = -np.exp(-1j * k[axis])[:, None]
+
+    def loss(entries):
+        Z = jnp.zeros((m, m)).at[i, j].set(entries)
+        Z = Z - Z.T
+        inner = jnp.broadcast_to(Z[2:, :2], (len(bonds), 4 * used, 2)).astype(complex)
+        pairs = Z[:2, :2] - Z[:2, 2:] @ jnp.linalg.solve(Z[2:, 2:] + bonds, inner)
+        wanted = target[:, None, None] * jnp.array([[0, 1], [-1, 0]])
+        return jnp.mean(jnp.abs(pairs - wanted) ** 2)
+
+    optimizer = optax.lbfgs()
+
+    def fit(entries):
+        def step(carry, _):
+            entries, memory = carry
+            value, slope = optax.value_and_grad_from_state(loss)(entries, state=memory)
+            update, memory = optimizer.update(slope, memory, entries, value=value, grad=slope, value_fn=loss)
+            return (optax.apply_updates(entries, update), memory), None
+
+        entries = jax.lax.scan(step, (entries, optimizer.init(entries)), length=600)[0][0]
+        return entries, loss(entries)
+
+    starts = 0.3 * jax.random.normal(jax.random.key(0), (12, len(i)))
+    fits, losses = jax.jit(jax.vmap(fit))(starts.at[:, 0].add(1.0))
+    best = int(jnp.nanargmin(losses))
+    size = 2 + 4 * p.n_virtual
+    at = np.concatenate([[0, 1], *(2 + leg * p.n_virtual + np.arange(used) for leg in range(4))])
+    Z = np.zeros((size, size))
+    Z[at[i], at[j]] = fits[best]
+    return tuple(Z[np.triu_indices(size, 1)].tolist())
+
+
+def symmetries(p: Point) -> list[tuple[np.ndarray, int]]:
+    """Permutations of the orbitals, down before up, with the eigenvalues that the state shall have."""
+    n = p.shape[0] * p.shape[1]
+    x, y = np.divmod(np.arange(n), p.shape[1])
+
+    def lattice(x, y):
+        site = x % p.shape[0] * p.shape[1] + y % p.shape[1]
+        return np.concatenate([site, site + n])
+
+    if p.rotation and p.shape[0] != p.shape[1]:
+        raise ValueError("a rotation by 90 degrees needs a square lattice")
+    pairs = [
+        (lattice(-y, x), p.rotation),
+        (lattice(-x, y), p.reflections[0]),
+        (lattice(x, -y), p.reflections[1]),
+        (np.roll(np.arange(2 * n), n), p.spin_flip),
+    ]
+    return [(g, value) for g, value in pairs if value]
 
 
 def bounded(p: Point) -> optax.GradientTransformation:
@@ -111,6 +209,8 @@ def bounded(p: Point) -> optax.GradientTransformation:
 
 def compute(p: Point, run: ex.Run):
     clock = perf_counter()
+    # Skips connected configurations without a matrix element.
+    nk.config.netket_experimental_packed_kernel = True
     H = ng.operator.Hubbard.square(p.shape, U=p.U)
     hilbert = netket.fermions(p.shape[0] * p.shape[1], p.down, p.up)
     h = netket.to_netket(H, hilbert)
@@ -119,14 +219,25 @@ def compute(p: Point, run: ex.Run):
         p.shape[0] * p.shape[1], p.down, p.up, edges, n_chains=p.samples,
         sweep_size=p.sweeps * p.shape[0] * p.shape[1],
     )
-    network = ResidualCNN(p.shape, p.n_virtual, p.blocks, p.last_scale)
+    network = ResidualCNN(
+        p.shape, p.n_virtual, p.blocks, p.last_scale, p.head_scale, p.head_bias,
+        free_tensor(p) if p.start_beta else None,
+    )
+    model = models.NeuralGaussianPEPS.square(p.shape, p.n_virtual, network, delay=p.delay)
+    chunk = p.chunk
+    if sector := symmetries(p):
+        model = models.SymmetryProjected.from_generators(model, sector)
+        chunk = max(1, chunk // len(model.characters))
     state = nk.vqs.MCState(
-        sampler, models.NeuralGaussianPEPS.square(p.shape, p.n_virtual, network, delay=p.delay), n_samples=p.samples,
-        n_discard_per_chain=0, chunk_size=min(2048, p.samples), seed=p.seed, sampler_seed=p.seed + 1,
+        sampler, model, n_samples=p.samples,
+        n_discard_per_chain=0, chunk_size=min(chunk, p.samples), seed=p.seed, sampler_seed=p.seed + 1,
     )
-    driver = netket.clipped_sr(
-        h, bounded(p), clip=p.clip, diag_shift=p.diag_shift, momentum=p.momentum, variational_state=state, mode="real",
+    driver = netket.adaptive_sr(
+        h, bounded(p), clip=p.clip, shift=p.shift, decay=p.decay, variational_state=state,
+        chunk_size_bwd=min(max(1, chunk // 4), p.samples),
     )
+    if p.thermal:
+        state.sample(n_discard_per_chain=-(-p.thermal // sampler.sweep_size))
     log = nk.logging.RuntimeLog()
     setup, clock = perf_counter() - clock, perf_counter()
     callbacks = [netket.stop_outside_spectrum(H, p.down, p.up)]
@@ -136,7 +247,7 @@ def compute(p: Point, run: ex.Run):
     training, clock = perf_counter() - clock, perf_counter()
 
     fresh = netket.independent_state(
-        state, n_samples=p.validation, n_discard_per_chain=20, chunk_size=min(2048, p.samples), seed=p.seed + 101
+        state, n_samples=p.validation, n_discard_per_chain=20, chunk_size=min(chunk, p.samples), seed=p.seed + 101
     )
     metrics = {
         **netket.summary(fresh, h), "parameters": int(state.n_parameters), "setup_seconds": setup,

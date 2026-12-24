@@ -4,7 +4,7 @@
 - `flip`, `exchange`, `reflect`, `translate`, `shift`, `sphere`, `hamiltonian`, `independent`: moves of one field.
 - `ClassicalField`, `LocalSweep`: fermions coupled to a classical field, traced exactly.
 - `sample_both`, `hopping`: states and operators for fermions that are sampled together with the other fields.
-- `minimize`, `natural_gradient`, `imaginary_time_step`: optimization of variational states.
+- `minimize`, `natural_gradient`, `adaptive_natural_gradient`, `imaginary_time_step`: optimization of variational states.
 - `estimate`, `jackknife`: means with errors that account for autocorrelation.
 - `mcgaussianx.gauge`: U(1) and SU(2) gauge theory with dynamical fermions in two dimensions.
 - `mcgaussianx.models`: wavefunctions built on Gaussian states, among them neural ones.
@@ -17,7 +17,7 @@ from .fields import ClassicalField
 from .joint import hopping, sample_both
 from .lowrank import LocalSweep
 from .moves import Move, exchange, flip, hamiltonian, independent, reflect, shift, sphere, translate
-from .optimize import imaginary_time_step, minimize, natural_gradient
+from .optimize import adaptive_natural_gradient, imaginary_time_step, minimize, natural_gradient
 from .sampling import Block, Chains, Independent, Metropolis
 from .statistics import Estimate, estimate, jackknife
 
@@ -30,6 +30,7 @@ __all__ = [
     "LocalSweep",
     "Metropolis",
     "Move",
+    "adaptive_natural_gradient",
     "estimate",
     "exchange",
     "flip",

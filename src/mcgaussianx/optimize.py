@@ -24,6 +24,8 @@ __all__ = [
     "FlowEstimate",
     "Gradient",
     "History",
+    "Moments",
+    "adaptive_natural_gradient",
     "clip_deviations",
     "imaginary_time_step",
     "minimize",
@@ -37,6 +39,14 @@ class Gradient(NamedTuple):
     direction: Any
     energy: Array
     variance: Array
+
+
+class Moments(NamedTuple):
+    """Running averages of the natural gradient of all parameters, as flat arrays, and the number of steps."""
+
+    first: Array
+    second: Array
+    count: Array
 
 
 class FlowEstimate(NamedTuple):
@@ -67,6 +77,61 @@ def clip_deviations(deviation: Array, variance: Array, width: float) -> Array:
     bound = width * jnp.sqrt(variance)
     size = jnp.abs(deviation)
     return deviation * jnp.minimum(1, bound / jnp.where(size == 0, 1, size))
+
+
+class _Tangents(NamedTuple):
+    """Weighted, centered logarithmic derivatives `J` and local energies `f`, one row per real component of a sample."""
+
+    J: Array
+    f: Array
+    flat: Array
+    unravel: Callable
+    energy: Array
+    variance: Array
+
+
+def _tangents(log_psi, params, x, local, weights, clip, chunk) -> _Tangents:
+    flat, unravel = ravel_pytree(params)
+    if jnp.iscomplexobj(flat):
+        raise TypeError("The parameters must be real; store real and imaginary parts separately.")
+
+    def parts(theta, z):
+        value = log_psi(unravel(theta), z)
+        return jnp.stack((value.real, value.imag)) if jnp.iscomplexobj(value) else value[None]
+
+    J = jax.lax.map(lambda z: jax.jacrev(parts)(flat, z), x, batch_size=chunk)
+    n = len(local)
+    w = jnp.full(n, 1 / n, J.dtype) if weights is None else weights / jnp.sum(weights)
+    energy = jnp.sum(w * local)
+    deviation = local - energy
+    variance = jnp.sum(w * jnp.abs(deviation) ** 2)
+    if clip is not None:
+        deviation = clip_deviations(deviation, variance, clip)
+        deviation = deviation - jnp.sum(w * deviation)
+    root = jnp.sqrt(w)[:, None]
+    f = (jnp.stack((deviation.real, jnp.imag(deviation)), 1)[:, : J.shape[1]] * root).ravel()
+    J = ((J - jnp.tensordot(w, J, 1)) * root[..., None]).reshape(len(f), -1)
+    return _Tangents(J, f, flat, unravel, energy.real, variance)
+
+
+def _velocity(J: Array, f: Array, shift, guess: Array | None = None, scale: Array | None = None) -> Array:
+    r"""Solve $J\dot\theta=-f$ in the least-squares sense, with the correction to `guess` penalized in the metric `scale`$^2$."""
+    residual = f if guess is None else f + J @ guess
+    weight = jnp.ones(J.shape[1], J.dtype) if scale is None else scale**-2
+    c = shift * jnp.sum(jnp.sum(J**2, axis=0) * weight) / J.shape[1]
+    # J^T (J J^T + c)^-1 = (J^T J + c)^-1 J^T
+    if J.shape[0] <= J.shape[1]:
+        # By blocks of parameters, since a scaled copy of J may not fit into memory.
+        kernel = c * jnp.eye(J.shape[0], dtype=J.dtype)
+        for start in range(0, J.shape[1], 2**15):
+            block = J[:, start : start + 2**15]
+            kernel += (block * weight[start : start + 2**15]) @ block.T
+        velocity = -weight * (J.T @ jax.scipy.linalg.solve(kernel, residual, assume_a="pos"))
+    else:
+        root = jnp.sqrt(weight)
+        metric = root[:, None] * (J.T @ J) * root + c * jnp.eye(J.shape[1], dtype=J.dtype)
+        velocity = -root * jax.scipy.linalg.solve(metric, root * (J.T @ residual), assume_a="pos")
+    return velocity if guess is None else guess + velocity
 
 
 def natural_gradient(
@@ -105,38 +170,43 @@ def natural_gradient(
     chunk
         Number of samples differentiated together.
     """
-    flat, unravel = ravel_pytree(params)
-    if jnp.iscomplexobj(flat):
-        raise TypeError("The parameters must be real; store real and imaginary parts separately.")
+    t = _tangents(log_psi, params, x, local, weights, clip, chunk)
+    guess = None if guess is None else ravel_pytree(guess)[0]
+    return Gradient(t.unravel(_velocity(t.J, t.f, shift, guess)), t.energy, t.variance)
 
-    def parts(theta, z):
-        value = log_psi(unravel(theta), z)
-        return jnp.stack((value.real, value.imag)) if jnp.iscomplexobj(value) else value[None]
 
-    J = jax.lax.map(lambda z: jax.jacrev(parts)(flat, z), x, batch_size=chunk)
-    n = len(local)
-    w = jnp.full(n, 1 / n, J.dtype) if weights is None else weights / jnp.sum(weights)
-    energy = jnp.sum(w * local)
-    deviation = local - energy
-    variance = jnp.sum(w * jnp.abs(deviation) ** 2)
-    if clip is not None:
-        deviation = clip_deviations(deviation, variance, clip)
-        deviation = deviation - jnp.sum(w * deviation)
-    root = jnp.sqrt(w)[:, None]
-    f = (jnp.stack((deviation.real, jnp.imag(deviation)), 1)[:, : J.shape[1]] * root).ravel()
-    J = ((J - jnp.tensordot(w, J, 1)) * root[..., None]).reshape(len(f), -1)
+def adaptive_natural_gradient(
+    log_psi: Callable[[Any, Any], Array],
+    params: Any,
+    x: Any,
+    local: Array,
+    moments: Moments | None = None,
+    *,
+    decay: tuple[float, float] = (0.95, 0.995),
+    shift: float | Array = 1e-3,
+    weights: Array | None = None,
+    clip: float | None = None,
+    chunk: int = 1024,
+) -> tuple[Gradient, Moments]:
+    r"""Return the natural gradient with a memory of its first and second moments, and the new memory.
 
-    velocity = jnp.zeros_like(flat) if guess is None else ravel_pytree(guess)[0]
-    residual = f + J @ velocity
-    c = shift * jnp.sum(J**2) / J.shape[1]
-    # J^T (J J^T + c)^-1 = (J^T J + c)^-1 J^T
-    if J.shape[0] <= J.shape[1]:
-        kernel = J @ J.T + c * jnp.eye(J.shape[0], dtype=J.dtype)
-        velocity -= J.T @ jax.scipy.linalg.solve(kernel, residual, assume_a="pos")
-    else:
-        metric = J.T @ J + c * jnp.eye(J.shape[1], dtype=J.dtype)
-        velocity -= jax.scipy.linalg.solve(metric, J.T @ residual, assume_a="pos")
-    return Gradient(unravel(velocity), energy.real, variance)
+    With fewer samples than parameters the metric leaves most directions undetermined. The plain
+    solution $g$ updates the moments $m$ and $v$ with the factors `decay`, as in Adam. A second
+    solution of the same equations starts from $m$ and makes the correction with the smallest norm
+    $\sum_k\sqrt{v_k}\,(\dot\theta_k-m_k)^2$, so that parameters with large recent steps move less.
+    This is the update AdamSR of Quantax (A. Chen and C. Roth, 2024).
+
+    The other arguments are those of `natural_gradient`. Start with `moments=None`.
+    """
+    t = _tangents(log_psi, params, x, local, weights, clip, chunk)
+    if moments is None:
+        moments = Moments(jnp.zeros_like(t.flat), jnp.zeros_like(t.flat), jnp.zeros((), jnp.int32))
+    g = _velocity(t.J, t.f, shift)
+    a, b = decay
+    new = Moments(a * moments.first + (1 - a) * g, b * moments.second + (1 - b) * g**2, moments.count + 1)
+    mean, square = new.first / (1 - a**new.count), new.second / (1 - b**new.count)
+    velocity = _velocity(t.J, t.f, shift, guess=mean, scale=square**0.25 + 1e-8)
+    return Gradient(t.unravel(velocity), t.energy, t.variance), new
 
 
 def _cast(tree: Any, real: Any) -> Any:
