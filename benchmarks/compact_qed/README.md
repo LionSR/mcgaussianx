@@ -51,6 +51,24 @@ Two species on the 2×2 torus, by exact diagonalization in the electric basis wi
 
 The maps remove 73% to 85% of the error of the energy. At $g^2=1$ they increase the error of the flux from 0.012 to 0.036. On 8×8 the shifts of the flux have the same signs.
 
+### Orbitals that depend on the occupations
+
+At fixed links the fermions above are free, so the state misses the correlations between the species. With `--backflow` (not in the paper) a network of gauge-invariant quantities changes the orbitals of `GaugeBackflow`: the occupations of all sites, the plaquettes and the closed lines around the torus. Links and fermions are then sampled together, and Gauss's law stays exact. The run continues from the state with traced fermions. Two seeds for the backflow:
+
+| Lattice | $g^2$ | without networks | with maps of the links | with backflow | exact |
+|---|---|---|---|---|---|
+| 2×2 | 0.3 | −16.170(7) | −16.536(6) | −16.5982(4), −16.5965(6) | −16.599 |
+| 2×2 | 1 | −13.699(12) | −14.247(14) | −14.4483(3), −14.4480(3) | −14.450 |
+| 4×4 | 0.3 | −54.120(4) | −54.425(4) | −54.719(1), −54.713(1) |  |
+| 4×4 | 0.6 | −50.037(6) | −50.567(5) | −50.994(1), −50.983(2) |  |
+| 4×4 | 1 | −46.237(6) | −46.856(6) | −47.434(2), −47.430(2) |  |
+
+- **2×2.** The backflow removes more than 99% of the error of the energy. The flux at $g^2=1$ is −0.632(1), and the exact value is −0.633. The maps of the links had made the flux worse.
+- **4×4.** The energy falls by 1.1% to 2.6%, about twice as much as with the maps. The variance of the local energy falls by a factor of 6 to 14. There is no exact energy to compare with.
+- **Local energies are not clipped.** With a limit of five standard deviations, common in neural quantum states, the script of the example gave −16.585(2) and −16.562(12) at $g^2=0.3$. A few chains then visit a region with closed lines of the wrong sign, where the wavefunction is poor and the local energy high. The limit weakens the force that removes this region.
+- **Moves.** On 2×2 the links move one at a time. Hamiltonian moves of all links with few single ones left chains in that region, with R-hat of 1.4 and 1.6. On 4×4 most of the links move together, and R-hat stays below 1.01.
+- **Cost.** 450 steps on 4×4 take nine minutes on one A100, against 1.5 minutes for the traced state. On 8×8 one local energy costs 7.5 ms per sample, three quarters of it for the electric term, which needs second derivatives along all 128 links.
+
 ## Finite density, $t=1$, $g_\mathrm{mag}=-1$
 
 The paper adds $-\frac\mu2(N_1-N_2)$ for one fermion per site and compares the energies for $\Delta N=N_1-N_2=0,2,\dots,8$. We use two kinds of states at $g^2=0.4$, the published value 0.2 in our convention:
@@ -106,6 +124,8 @@ python compact_qed.py run two_flavors --g2 1.0           # about 100 s on one A1
 python compact_qed.py run pure_gauge --g2 0.5 --maps
 python compact_qed.py run two_flavors --g2 0.3 --maps --steps 150 --mixed-above 0
 python compact_qed.py run two_flavors --g2 1.0 --L 2 --chains 2048 --maps --step 0.03
+python compact_qed.py run two_flavors --g2 0.3 --L 2 --chains 1024 --backflow --steps 450 --draws 100 --thin 4 --mixed-above 0
+python compact_qed.py run two_flavors --g2 1.0 --L 4 --chains 1024 --backflow --steps 450 --draws 60 --thin 4
 python compact_qed.py run finite_density --g2 0.4 --draws 32 --mu 1.5         # species mixed, about 220 s
 python compact_qed.py run finite_density --g2 0.4 --draws 32 --imbalance 4    # fixed number
 python compact_qed.py collect data

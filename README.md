@@ -88,12 +88,18 @@ state, chains, history = mc.minimize(state, H.sampled(), sampler, chains, optax.
 
 `mc.hopping` moves sampled fermions with amplitudes that depend on the other fields, such as a Peierls phase or a phonon coordinate. Without a factor both forms give the same energy, and the traced one has less noise.
 
-[`examples/links_and_fermions.py`](examples/links_and_fermions.py) does this for compact QED with two species on the 2×2 torus, with a gauge-invariant network of 32 hidden units. Energies of two seeds:
+For gauge theories `GaugeBackflow` is such a network. It lets the orbitals depend on the occupations of all sites and on closed loops, for U(1) and SU(2), and keeps Gauss's law exact:
 
-| $g^2$ | fermions traced | fermions sampled, with the network | exact |
+```python
+state = GaugeBackflow(matter).state(state)                            # starts equal to the traced state
+```
+
+[`examples/links_and_fermions.py`](examples/links_and_fermions.py) does this for compact QED with two species on the 2×2 torus. Energies of two seeds:
+
+| $g^2$ | fermions traced | fermions sampled, with backflow | exact |
 |---|---|---|---|
-| 0.3 | −16.183(2), −16.180(2) | −16.5925(4), −16.5935(4) | −16.599 |
-| 1 | −13.684(4), −13.686(4) | −14.4260(10), −14.4256(10) | −14.450 |
+| 0.3 | −16.183(2), −16.180(2) | −16.5967(7), −16.5949(15) | −16.599 |
+| 1 | −13.684(4), −13.686(4) | −14.4486(2), −14.4487(2) | −14.450 |
 
 ## U(1) and SU(2) gauge fields with fermions
 
@@ -147,7 +153,7 @@ The orbitals are a polynomial of the covariant hopping matrix applied to the str
 | Script | Content |
 |---|---|
 | [`examples/spin_and_oscillator.py`](examples/spin_and_oscillator.py) | Rabi model, spin and coordinate in one chain, against exact diagonalization |
-| [`examples/links_and_fermions.py`](examples/links_and_fermions.py) | Compact QED with the fermions traced, then sampled with a neural factor, against exact diagonalization |
+| [`examples/links_and_fermions.py`](examples/links_and_fermions.py) | Compact QED with the fermions traced, then sampled with a neural backflow, against exact diagonalization |
 | [`examples/gauge_links.py`](examples/gauge_links.py) | Z2 links coupled to fermions settle at flux π, as Lieb proved |
 | [`examples/renyi_with_netketx.py`](examples/renyi_with_netketx.py) | Rényi entropies of a gaussianx state, sampled by netketx |
 | [`benchmarks/`](benchmarks/README.md) | Comparisons with published results, and what is still open |
