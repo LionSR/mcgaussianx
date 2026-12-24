@@ -66,8 +66,8 @@ def table(q, x):
     return q["log"][k] + 1j * q["phase"][k]
 
 
-@pytest.mark.parametrize("samples", [4, 40])
-def test_natural_gradient_is_imaginary_time(samples):
+@pytest.mark.parametrize(("method", "samples"), [("plain", 4), ("plain", 40), ("adaptive", 4), ("adaptive", 40)])
+def test_natural_gradient_is_imaginary_time(method, samples):
     r"""With all amplitudes free, $\dot\theta$ is $-(H\psi/\psi-E)$, in both forms of the linear system."""
     rng = np.random.default_rng(1)
     q = {"log": jnp.asarray(rng.normal(size=8)), "phase": jnp.asarray(rng.normal(size=8))}
@@ -78,7 +78,8 @@ def test_natural_gradient_is_imaginary_time(samples):
     ratio = H @ psi / psi
     keep = np.arange(samples) % 8
     w = np.abs(psi[keep]) ** 2
-    g = mc.natural_gradient(table, q, x[keep], jnp.asarray(ratio[keep]), weights=jnp.asarray(w), shift=1e-12)
+    solve = mc.natural_gradient if method == "plain" else lambda *a, **k: mc.adaptive_natural_gradient(*a, **k)[0]
+    g = solve(table, q, x[keep], jnp.asarray(ratio[keep]), weights=jnp.asarray(w), shift=1e-12)
     energy = np.sum(w * ratio[keep]) / w.sum()
     moved = np.asarray(g.direction["log"] + 1j * g.direction["phase"])[np.unique(keep)]
     expected = -(ratio - energy)[np.unique(keep)]

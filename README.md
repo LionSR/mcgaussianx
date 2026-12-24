@@ -8,6 +8,15 @@ Monte Carlo in JAX for fermions, bosons, spins, gauge fields and mixtures of the
 | **mcgaussianx** | Markov chains, error estimates, optimizers, neural wavefunctions, an adapter to NetKet |
 | [netketx](https://github.com/LionSR/FeedforwardTNS) | Tensor networks and Rényi entropies, from any $\ln\rho(x,y)$ |
 
+The contraction at a fixed configuration decides where a projected entangled-pair state (PEPS) belongs, not the physical space:
+
+| State | Contraction at a fixed configuration | Library |
+|---|---|---|
+| Gaussian PEPS with fixed tensors | covariance matrix, exact | gaussianx |
+| Gaussian tensors that depend on the configuration (neural Gaussian PEPS) | Pfaffian, exact | mcgaussianx |
+| Spin states from fermionic partons with a projection | Pfaffian or determinant, exact | mcgaussianx |
+| General tensors, fixed or neural, for spins, truncated bosons or fermions | boundary contraction, approximate on large lattices | netketx |
+
 mcgaussianx and netketx do not import each other. They meet at the function $\ln\rho(x,y)$, as in [`examples/renyi_with_netketx.py`](examples/renyi_with_netketx.py).
 
 ## Install
@@ -90,7 +99,7 @@ state, chains, history = mc.minimize(state, H.sampled(), sampler, chains, optax.
 
 `mc.hopping` moves sampled fermions with amplitudes that depend on the other fields, such as a Peierls phase or a phonon coordinate. Without a factor or a backflow both forms give the same energy, and the traced one has less noise.
 
-For gauge theories `GaugeBackflow` is such a network. It lets the orbitals depend on the occupations of all sites and on closed loops, for U(1) and SU(2), and keeps Gauss's law exact:
+For gauge theories `GaugeBackflow` is such a network. It lets the orbitals depend on the occupations of all sites and on closed loops, for U(1), SU(2) and SU(3), and keeps Gauss's law exact:
 
 ```python
 state = GaugeBackflow(matter).state(state)                            # starts equal to the traced state
@@ -103,7 +112,7 @@ state = GaugeBackflow(matter).state(state)                            # starts e
 | 0.3 | −16.183(2), −16.180(2) | −16.5967(7), −16.5949(15) | −16.599 |
 | 1 | −13.684(4), −13.686(4) | −14.4486(2), −14.4487(2) | −14.450 |
 
-## U(1) and SU(2) gauge fields with fermions
+## U(1), SU(2) and SU(3) gauge fields with fermions
 
 `mcgaussianx.gauge` has lattice gauge theory in two dimensions with staggered fermions of any number of species. The links are not truncated, and there is no sign problem at any filling.
 

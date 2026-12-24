@@ -14,6 +14,7 @@ from jax import Array
 from ..joint import hopping
 from .electric import laplacian
 from .lattice import GaugeLattice
+from .observables import one_body
 
 __all__ = ["KogutSusskind"]
 
@@ -32,7 +33,7 @@ class _OnFields:
 
     def amplitudes(self, params: tuple, c: dict) -> Array:
         t, mu = params
-        U = self.lattice.group.matrix(c[self.links]).ravel()
+        U = self.lattice.hops(c[self.links]).ravel()
         return jnp.tile(-t * jnp.concatenate((U, U.conj())), len(mu))
 
 
@@ -65,8 +66,9 @@ class KogutSusskind:
     -t\sum_{x,e,\alpha}(\psi^\dagger_{x\alpha}U_{x,e}\psi_{x+e,\alpha}+\mathrm{h.c.})+\sum_{x\alpha}(m(-1)^x+\mu_\alpha)n_{x\alpha}.
     $$
 
-    The fermions have $N$ colors, 1 for compact QED and 2 for SU(2). $E_l^2$ is the squared charge or the
-    Casimir operator $j(j+1)$. This is an operator for `gaussianx.operator.local` and `minimize`, for states of `GaugeMatter`.
+    The fermions have $N$ colors, 1 for compact QED. $E_l^2$ is the squared charge or the
+    Casimir operator, $j(j+1)$ for SU(2) and 4/3 for the triplet of SU(3). With `GaugeLattice(staggered=True)` the
+    hopping of every link has the sign `signs_of_hops`. This is an operator for `gaussianx.operator.local` and `minimize`, for states of `GaugeMatter`.
     """
 
     lattice: GaugeLattice = field(metadata={"static": True})
@@ -94,13 +96,10 @@ class KogutSusskind:
         `electric` is one number, `magnetic` has one
         entry per plaquette, `hopping` one per link, `onsite` one per site and `chemical` one per species.
         """
-        n, c = self.lattice.n_sites, self.lattice.group.colors
-        # A determinant of several species has one diagonal block for each.
-        blocks = [m["G"].reshape(-1, n * c, len(m["G"]) // (n * c), n * c) for m in state.moments(theta, theta)]
-        moments = [G[s, :, s].reshape(n, c, n, c) for G in blocks for s in range(len(G))]
+        moments = one_body(state, theta)
         i, j = self.lattice.links.T
-        U = self.lattice.group.matrix(theta)
-        density = jnp.stack([jnp.einsum("xaxa->x", G) for G in moments])
+        U = self.lattice.hops(theta)
+        density = jnp.einsum("sxaxa->sx", moments)
         # The two directions of a hop are conjugates of each other only if the bra is the ket.
         hops = [U * G[i, :, j, :] + (U.conj() * jnp.matrix_transpose(G[j, :, i, :])) for G in moments]
         return {

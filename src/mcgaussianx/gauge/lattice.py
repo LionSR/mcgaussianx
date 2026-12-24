@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
-from .groups import SU2, U1
+from .groups import SU2, SU3, U1
 
 __all__ = ["GaugeLattice"]
 
@@ -23,7 +23,16 @@ class GaugeLattice:
 
     shape: tuple[int, int]
     periodic: bool = True
-    group: U1 | SU2 = U1()
+    group: U1 | SU2 | SU3 = U1()
+    staggered: bool = False
+    """Give the fermions the signs of staggered fermions, whose product around every plaquette is -1.
+
+    For U(1) and SU(2) the signs can be absorbed into the links instead, which changes the sign of every plaquette.
+    """
+
+    def __post_init__(self):
+        if self.staggered and self.periodic and self.shape[0] % 2:
+            raise ValueError("Staggered signs need an even size along the first axis.")
 
     @cached_property
     def _tables(self) -> tuple[np.ndarray, np.ndarray, list[list[int]]]:
@@ -80,6 +89,54 @@ class GaugeLattice:
         """Independent uniform links."""
         return self.group.random(key, (*batch, self.n_links))
 
+    def uniform(self, sign: int) -> Array:
+        """Links 1 and -1 whose product is `sign` around every plaquette, and 1 along the lines through the origin."""
+        if sign < 0 and self.periodic and self.shape[0] % 2:
+            raise ValueError("The size along the first axis must be even for the product -1.")
+        return self.group.center(self._staggered_signs if sign < 0 else np.ones(self.n_links))
+
+    @cached_property
+    def _staggered_signs(self) -> np.ndarray:
+        """Signs of the links with the product -1 around every plaquette: those along axis 1 change from row to row."""
+        x, y = np.unravel_index(self.links.T, self.shape)
+        return np.where(y[0] != y[1], (-1.0) ** x[0], 1.0)
+
+    @property
+    def signs_of_hops(self) -> np.ndarray:
+        """The sign that multiplies every link in the hopping of the fermions."""
+        return self._staggered_signs if self.staggered else np.ones(self.n_links)
+
+    def hops(self, theta: Array) -> Array:
+        """The matrices of the links as the fermions see them, with `signs_of_hops`."""
+        U = self.group.matrix(theta)
+        return U * jnp.asarray(self.signs_of_hops, theta.dtype)[:, None, None] if self.staggered else U
+
+    def exchanges(self, species: int = 1) -> np.ndarray:
+        """Pairs of modes for `mcgaussianx.exchange`, in the order of `KogutSusskind.sampled`.
+
+        They join all colors of neighbouring sites, and the colors of one site. The number of every species is kept.
+        """
+        c = self.group.colors
+        sites = np.unique(np.sort(self.links, axis=1), axis=0)
+        bonds = (c * sites[:, None] + np.stack(np.indices((c, c)), -1).reshape(-1, 2)).reshape(-1, 2)
+        colors = np.stack(np.triu_indices(c, 1), -1)
+        within = (c * np.arange(self.n_sites)[:, None, None] + colors).reshape(-1, 2)
+        pairs = np.concatenate((bonds, within))
+        return np.concatenate([pairs + s * c * self.n_sites for s in range(species)])
+
+    def shifted(self, axis: int, steps: int) -> np.ndarray:
+        """For every site, the one that is `steps` further along `axis` of a periodic lattice."""
+        return np.roll(np.arange(self.n_sites).reshape(self.shape), -steps, axis).ravel()
+
+    def strings(self, theta: Array, length: int) -> Array:
+        """Matrices of the products of `length` links along the two axes from every site, `(2, n_sites, colors, colors)`."""
+        if not self.periodic:
+            raise ValueError("The strings are defined on a periodic lattice.")
+        G, strings = self.group, []
+        for axis, links in enumerate(theta.reshape(2, self.n_sites, *self.group.link_shape)):
+            strings.append(reduce(G.multiply, [links[self.shifted(axis, k)] for k in range(length)]))
+        return G.matrix(jnp.stack(strings))
+
     def loops(self, theta: Array) -> Array:
         """The product of the four links around every plaquette, from its corner `x` and back."""
         G = self.group
@@ -110,8 +167,8 @@ class GaugeLattice:
     def cuts(self) -> np.ndarray:
         """Two sets of links, as rows of zeros and ones, that close around the torus.
 
-        A common element of the center of the group on all links of a cut, an angle for U(1) and -1 for SU(2),
-        changes one of the `line_traces` and no plaquette.
+        A common element of the center of the group on all links of a cut, an angle for U(1), -1 for SU(2) and a
+        cube root of 1 for SU(3), changes one of the `line_traces` and no plaquette.
         """
         if not self.periodic:
             raise ValueError("Cuts need a periodic lattice.")
@@ -134,7 +191,7 @@ class GaugeLattice:
         return 2 * np.pi * np.linalg.lstsq(curl, 1 / n - np.eye(n), rcond=None)[0].T
 
     def hopping(self, theta: Array) -> Array:
-        r"""Hermitian matrix with the blocks $h_{x,x+e}=U_{x,x+e}$."""
+        r"""Hermitian matrix with the blocks $h_{x,x+e}=U_{x,x+e}$, times `signs_of_hops`."""
         size = self.n_sites * self.group.colors
         return self.hop(theta)(jnp.eye(size, dtype=jnp.result_type(theta, 1j)))
 
@@ -158,7 +215,7 @@ class GaugeLattice:
         `amplitudes` multiplies every link by a number, and the opposite direction by its conjugate.
         """
         site, link, sign = self._neighbours
-        U = self.group.matrix(theta)
+        U = self.hops(theta)
         if amplitudes is not None:
             U = U * amplitudes[:, None, None]
         U, sign, c = U[link], sign[..., None, None], self.group.colors

@@ -12,7 +12,7 @@ where $F$ are the orbitals without the network. The corrections $\delta_m(x)$ an
 network of quantities that no gauge transformation changes: the number $N_{x\alpha}$ of fermions of species $\alpha$ on
 site $x$, summed over colors, and the traces of closed loops. The occupation of a single color is not among them.
 The operator $N_{x\alpha}$ commutes with every gauge transformation, so the state is a sum over sectors of fixed $N$ of
-projected covariant determinants, and Gauss's law holds exactly for U(1) and SU(2).
+projected covariant determinants, and Gauss's law holds exactly for U(1), SU(2) and SU(3).
 
 The orbitals depend on what is measured, so Wick's theorem does not apply and the fermions are sampled together with
 the links. This is the backflow of Luo and Clark (arXiv:1807.10770) with covariant orbitals. Chen, Luo, Hu and

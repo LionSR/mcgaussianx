@@ -104,7 +104,8 @@ def _local(bra: GaugeState, ket: GaugeState, theta: Array) -> list[tuple[Array, 
     ends, sites, colors = lattice.links, lattice.n_sites, group.colors
     links, size = len(ends), ket.params["g"].shape[-1]
     order = size - 1
-    slope, curvature = _hopping_derivatives(group, theta)
+    signs = jnp.asarray(lattice.signs_of_hops, theta.dtype)[:, None, None, None]
+    slope, curvature = (v * signs for v in _hopping_derivatives(group, theta))
     hop = lattice.hop(theta)
 
     def at_ends(v):
