@@ -32,8 +32,8 @@ def main(data: Path, output: Path) -> None:
     with ng.plotting.style():
         figure, ((a, b), (c, d)) = plt.subplots(2, 2, figsize=(7.0, 5.2), layout="constrained")
         for name, low, high, label, color in (
-            ("sigma_loops", 0.3, 1.0, "Wilson loops", "C0"),
-            ("sigma_potential", 1.0, 4.0, "static potential", "C1"),
+            ("sigma_loops", 0.3, 1.4, "Wilson loops", "C0"),
+            ("sigma_potential", 1.5, 4.0, "static potential", "C1"),
         ):
             ours, theirs = tension(name, low, high)
             g2 = sorted(ours)

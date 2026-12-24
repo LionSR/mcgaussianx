@@ -73,11 +73,7 @@ def lattice(args) -> None:
 
 def collect(args) -> None:
     """Fit e(L) = e + a / L^2, V(d) = sigma d + b V_C(d) and ln W = c - sigma a b - 2 p (a + b)."""
-    k = 2 - 2 * np.cos(2 * np.pi * np.arange(8) / 8)
-    square = k[:, None] + k
-    square[0, 0] = np.inf
-    waves = 1 - np.cos(2 * np.pi * np.arange(8) / 8 * np.arange(1, 5)[:, None])
-    coulomb = np.einsum("dk,kl->d", waves, 1 / square) / 64
+    coulomb = np.array([np.sum(string(8, d)[1] ** 2) for d in range(1, 5)])  # V_Coul = 2 E_C / g^2 at d = 1..4
     everything, out = [], []
     for path in args.data.glob("lattice_*_s*.csv"):
         rows, seed = ex.read_rows(path), int(path.stem.split("_s")[1])
@@ -89,16 +85,17 @@ def collect(args) -> None:
         V = np.array([E[8, d] - E[8, 0] for d in range(1, 5)])
         potential = np.linalg.lstsq(np.stack((np.arange(1, 5), coulomb), 1), V)[0]
         loops = np.array([(int(r["a"]), int(r["b"]), float(r["value"])) for r in rows if r["quantity"] == "loop"])
-        loops = loops[loops[:, 2] > 1e-4]  # smaller ones are noise
         a, b, W = loops.T
         design = np.stack((-a * b, -2 * (a + b), np.ones(len(a))), 1)
-        wilson = np.linalg.lstsq(design, np.log(W))[0] if len(W) > 3 else [np.nan] * 3
+        wilson = np.linalg.lstsq(design, np.log(W))[0]
+        large = W > 1e-4  # the smallest loops are the noisiest
+        sigma_large = np.linalg.lstsq(design[large], np.log(W[large]))[0][0] if large.sum() > 3 else np.nan
         largest = max(float(r["force"]) for r in rows)
-        out.append([g2, seed, limit, slope, *V, *potential, *wilson, largest])
+        out.append([g2, seed, limit, slope, *V, *potential, *wilson, sigma_large, largest])
     everything.sort(key=lambda r: (r[0], r[1]))
     out.sort()
     names = ["g2", "seed", "energy", "slope", *(f"V{d}" for d in range(1, 5))]
-    names += ["sigma_potential", "b", "sigma_loops", "perimeter", "constant", "largest_force"]
+    names += ["sigma_potential", "b", "sigma_loops", "perimeter", "constant", "sigma_large_loops", "largest_force"]
     ex.write_rows(args.out / "ground_states.csv", out, names)
     names = ["g2", "seed", "L", "quantity", "a", "b", "value", "sum", "configurations", "force"]
     ex.write_rows(args.out / "lattice.csv", everything, names)
