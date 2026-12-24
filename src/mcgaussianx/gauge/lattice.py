@@ -165,7 +165,9 @@ class GaugeLattice:
         U = jnp.where(sign == 0, 0, jnp.where(sign > 0, U, U.conj().mT))
 
         def apply(v):
-            return jnp.einsum("xkab,xkbn->xan", U, v.reshape(self.n_sites, c, -1)[site]).reshape(v.shape)
+            # Products and a sum compile to one loop. A matrix product would first store the neighbours of every site.
+            neighbours = v.reshape(self.n_sites, c, -1)[site]
+            return jnp.sum(U[..., None] * neighbours[:, :, None], axis=(1, 3)).reshape(v.shape)
 
         return apply
 

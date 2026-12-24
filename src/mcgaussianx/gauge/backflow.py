@@ -29,7 +29,7 @@ from gaussianx.vqs.occupations import log_slater
 from jax import Array
 
 from .maps import check_network, convolve, real_parts
-from .matter import GaugeMatter, GaugeState, chebyshev
+from .matter import GaugeMatter, GaugeState, covariant_orbitals
 
 __all__ = ["GaugeBackflow"]
 
@@ -95,10 +95,9 @@ class GaugeBackflow:
             """Orbitals of one species that start at each of `starts`."""
             hop = lattice.hop(links, 1 + amplitudes[s])
             start = jnp.concatenate(starts, axis=1).astype(delta.dtype)
-            T = chebyshev(hop, start, matter.degree + 1, lambda v: v.reshape(lattice.n_sites, -1, v.shape[-1]))
             columns = jnp.repeat(coefficients, np.array([D.shape[1] for D in starts]), axis=0)
-            weights = columns.T[:, None] + delta[s, ..., None]
-            return jnp.einsum("mxn,mxan->xan", weights, T).reshape(start.shape)
+            corrections = jnp.repeat(delta[s], lattice.group.colors, axis=1)
+            return covariant_orbitals(columns.T[:, None] + corrections[..., None], hop, start)
 
         value = matter.log_loops(params["control"], theta)
         first = 0

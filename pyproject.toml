@@ -12,14 +12,15 @@ authors = [{name = "Sirui Lu"}]
 requires-python = ">=3.13"
 dependencies = [
     "gaussianx @ git+https://github.com/LionSR/gaussianx",
-    "jax>=0.12.1,!=0.12.2",
+    "jax>=0.12.1",
     "numpy>=2",
     "optax>=0.2.9,<0.3",
     "scipy>=1.14",
 ]
 
 [project.optional-dependencies]
-netket = ["netket>=3.23", "flax>=0.12"]
+# NetKet imports flax.nnx, which needs a private name of JAX that 0.12.2 removed (flax 0.12.12).
+netket = ["netket>=3.23", "flax>=0.12", "jax!=0.12.2"]
 examples = ["matplotlib>=3.10", "gaussianx[benchmarks]"]
 test = ["mcgaussianx[netket,examples]", "pytest>=8"]
 
