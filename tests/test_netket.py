@@ -155,6 +155,24 @@ def test_gaussian_peps_with_constant_tensors_is_a_paired_state():
     np.testing.assert_allclose(psi, expected, atol=1e-10 * abs(psi).max())
 
 
+def test_symmetry_projection_of_a_determinant():
+    """A permutation of the orbitals permutes the rows of the frames, or exchanges the spins."""
+    n, frames = 6, (frame(1, 6, 3), frame(2, 6, 3))
+    turn, flip = np.roll(np.arange(n), 1), np.roll(np.arange(2 * n), n)
+    hi = netket.fermions(n, 3, 3)
+    model = models.KetModel(ng.vqs.SpinSlater(*frames))
+    variables = model.init(jax.random.key(0), hi.all_states()[:1])
+    projected = models.SymmetryProjected.from_generators(model, [(np.concatenate([turn, turn + n]), -1), (flip, -1)])
+    expected = 0
+    for shift in range(n):
+        down, up = (jnp.roll(f, shift, axis=0) for f in frames)
+        # Moving three creation operators past three others gives a minus sign, which the eigenvalue cancels.
+        expected += (-1) ** shift * (vector(ng.vqs.SpinSlater(down, up), hi) + vector(ng.vqs.SpinSlater(up, down), hi))
+    np.testing.assert_allclose(np.exp(projected.apply(variables, hi.all_states())), expected, atol=1e-12)
+    with pytest.raises(ValueError):
+        models.SymmetryProjected.from_generators(model, [(np.arange(2 * n), -1)])
+
+
 def rotated():
     B = 0.4 * np.random.default_rng(3).normal(size=(6, 6, 6))
     return ng.vqs.NonGaussian(slater(float), ng.transformations.SpinControlledRotation(B_k=jnp.asarray(B)))
