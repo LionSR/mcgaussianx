@@ -54,7 +54,7 @@ The column "second order" is $-m-t^2/(3g^2/8+2m)$ from the Hamiltonian above. We
 
 The energies of the algorithm in Table I are 5 to 7 standard errors below ours. They agree within 1.2 standard errors with $-m-t^2/(3g^2/32+2m)$, in which the electric energy of a link is four times smaller. This may be a hint to the origin of both disagreements. The next section tests such a factor against the released data of Figs. 6 and 9. The points of Table I were not computed again with it.
 
-Spriggs et al. ([arXiv:2612.19469](https://arxiv.org/abs/2612.19469)) study the same Hamiltonian with an independent code and also find an error in the published formula. Their energies on 4×4 in Table 2, −1.02651(123), −1.00525(154), −1.00141(232) and −0.52878(120) in the order of the rows above, agree with ours within one standard error. This supports our values and not those of Table I.
+Spriggs et al. ([arXiv:2612.19469](https://arxiv.org/abs/2612.19469)) study the same Hamiltonian with an independent code and also obtain a different formula. Their energies on 4×4 in Table 2, −1.02651(123), −1.00525(154), −1.00141(232) and −0.52878(120) in the order of the rows above, agree with ours within one standard error. This supports our values and not those of Table I.
 
 ## Test: a quarter of the electric energy of the fermions
 
@@ -138,14 +138,14 @@ There is no exact value on 4×4:
 |---|---|---|---|---|
 | 1.155 | 1.2331(12) | 1.2012(4) | 1.2135(3), 1.2138(3), 1.2131(3) | 1.19690(7), 1.19690(7), 1.19688(7) |
 | 2.828 | 0.41439(22) | 0.41248(6) | 0.41180(9), 0.41186(9), 0.41182(9) | 0.41026(6), 0.41027(5), 0.41029(5) |
-| 6.325 | −0.14304(3) | −0.14313(2) | −0.14650(6), −0.14651(6), −0.14652(5) | |
+| 6.325 | −0.14304(3) | −0.14313(2) | −0.14650(6), −0.14651(6), −0.14652(5) | −0.1461(3) |
 
 - Several values in one cell are different random seeds. At $g^2=1.155$, three times as many steps with the backflow alone give 1.2124(3).
 - The released energy at $g^2=2.828$, 0.387, is still 0.023 below the best state. The disagreement above remains.
 
 ### Larger lattices
 
-The networks do not depend on the size of the lattice. With `--smaller 4` they start from the parameters of 4×4 (2×2 for the 4×4 values at 1.155 and 2.828), with 150 further steps:
+The networks do not depend on the size of the lattice. With `--smaller 4` they start from the parameters of 4×4 (2×2 for the 4×4 values at 1.155 and 2.828), with 150 further steps. These are not quite enough: the 4×4 value at 1.155 is 0.0011 above that of the long minimization. The larger lattices may have a similar error.
 
 | $g^2$ | 4×4 | 6×6 | 8×8, two seeds |
 |---|---|---|---|
@@ -161,17 +161,17 @@ Spriggs et al. ([arXiv:2612.19469](https://arxiv.org/abs/2612.19469), [data](htt
 
 | $g^2$ | maps and backflow | arXiv:2612.19469 |
 |---|---|---|
-| 0.2 | 1.6583(3) | 1.7892 |
-| 0.4 | 1.5688(3) to 1.5695(3) | 1.6305 |
-| 0.7 | 1.4278(3) to 1.4287(3) | 1.4473 |
-| 1 | 1.2786(3) | 1.2947 |
+| 0.2 | 1.6583(3) | 1.7892(56) |
+| 0.4 | 1.5688(3) to 1.5695(3) | 1.6305(33) |
+| 0.7 | 1.4278(3) to 1.4287(3) | 1.4473(17) |
+| 1 | 1.2786(3) | 1.2947(16) |
 | 2 | 0.7474(2) | 0.7560(12) |
-| 4 | 0.1215(3) | 0.1258(20) |
+| 4 | 0.1215(3) | 0.1258(19) |
 | 7 | −0.1893(5) | −0.1855(8) |
-| 10 | −0.3031(4) | −0.2970(24) |
+| 10 | −0.3031(4) | −0.2970(23) |
 | 20 | −0.4160(4) | −0.4146(23) |
 
-All of ours are lower, at $g^2=4$ and 20 by no more than about two of their standard errors. At $g^2=2$ the difference is also 0.006 on 6×6 and 8×8.
+All of ours are lower, at $g^2=4$ and 20 by no more than about two of their standard errors. At $g^2=2$ ours is lower by 0.006 on 6×6 and 8×8 too. `published_2612.19469.csv` has the released energies.
 
 **Failures at weak coupling.** At $g^2=0.4$ and 0.7, half of six runs developed a second maximum of $|\Psi|^2$ at high energy, where chains that start at random stay. Their R-hat is above 7. With `--refresh 10`, one eighth of the chains starts at random again after every ten steps. Then one of six runs failed, with an R-hat of 5.4. The ranges in the table are the valid runs. All rows are in `data/results.csv`.
 
@@ -192,11 +192,19 @@ All of ours are lower, at $g^2=4$ and 20 by no more than about two of their stan
 | 6×6 | 0.2 | 0 | −0.44 / 0.65 | 0.047 / 0.089 | −1.0316 / −1.0316 |
 | 6×6 | 0.5 | 0 | −0.35 / 0.39 | 0.029 / 0.032 | −1.0085 / −1.0085 |
 
-- The energies of our two starts differ by at most 0.0018 on 4×4 and 0.0005 on 6×6. At $g^2=0.2$ the flux still depends on the start by up to 0.05, so it is not known better than that.
-- We think that the published branches are not converged. The released files have no energies of the branches, so we could not test this directly.
-- At $g^2=0$ (`static`) the uniform configurations with $\cos B_p=\pm1$ cross at $\lambda=-0.048$, −0.041 and −0.040 for 4×4, 6×6 and 8×8. Between them other fluxes have a lower energy, so there is no direct jump on these lattices.
+- The energies of our two starts differ by at most 0.0018 on 4×4 and 0.0005 on 6×6. At $g^2=0.2$ the flux still depends on the start by up to 0.05, many times the statistical error. We attribute this to incomplete optimization, with 200 steps and one seed.
+- We think that the published branches are not converged. The released files have their energies only for $g^2=0$ on 6×6, where the exact minimum is that of the classical links (`static`). Both branches lie above it at every $\lambda$, as they must:
 
-**Fermions along $\lambda=4/g^2$.** The flux agrees within 0.045 on 4×4 and 0.02 on the larger lattices. The chiral condensate does not. At $g^2=20$ ours is −0.974 on all three lattices, and the released values are −0.979, −0.845 and −0.804. Strong coupling favors −1 without a dependence on the size. The square of the color charge and the structure factor differ in the same way. At $g^2=0.1$ the chains disagree on the fermions on 4×4 and 6×6 (R-hat 1.36 and 1.16), so those values are not reliable. `phase_line.csv`, `phase_flux.csv` and `phase_static.csv` have all values, `published_phase.csv` the released ones.
+  | $\lambda$ | −0.2 | −0.1 | −0.05 | 0 | 0.05 | 0.1 |
+  |---|---|---|---|---|---|---|
+  | minimum | −1.4145 | −1.2145 | −1.1151 | −1.0959 | −1.0959 | −1.0959 |
+  | released, from −1 | −1.4012 | −1.2054 | −1.1093 | −1.0274 | −0.9937 | −1.0098 |
+  | released, from +1 | −1.3701 | −1.1224 | −1.0920 | −1.0855 | −1.0834 | −1.0814 |
+
+  For $g^2>0$ only the fluxes can be compared. There the variational principle gives an indirect test. A state with flux $c$ at $\lambda$ has the energy $E(\lambda')=E(\lambda)+(\lambda'-\lambda)(1-c)$ at $\lambda'$, which cannot be below the ground state. With our energies in its place, the released states at $g^2=0.2$ and $\lambda=-0.05$ are at least 0.075 per site above ours on 4×4, and 0.025 and 0.050 on 6×6.
+- At $g^2=0$ (`static`) the uniform configurations with $\cos B_p=\pm1$ cross at $\lambda=-0.048$, −0.041 and −0.040 for 4×4, 6×6 and 8×8. Between them other fluxes have a lower energy, so there is no direct jump on these lattices. The paper finds the crossing of the energies on 6×6 at −0.039, which agrees.
+
+**Fermions along $\lambda=4/g^2$.** The flux agrees within 0.045 on 4×4 and 0.02 on the larger lattices. The chiral condensate does not. At $g^2=20$ ours is −0.974 on all three lattices, and the released values are −0.845 on 6×6 and −0.804 on 8×8. The point on 4×4, −0.979, has the wrong labels described above and is not in the figure. Second order in $t$ gives $-1+2t^2/(3g^2/8+2m)^2=-0.972$ for every size. The released files list 30 optimization cycles for 6×6 and 5 for 8×8, so the size dependence may come from the length of the runs. The square of the color charge and the structure factor differ in the same way. At $g^2=0.1$ the chains disagree on the fermions on 4×4 and 6×6 (R-hat 1.36 and 1.16), so those values are not reliable, and the figure leaves them out. `phase_line.csv`, `phase_flux.csv` and `phase_static.csv` have all values, `published_phase.csv` the released ones.
 
 ## Added fermions
 
@@ -208,7 +216,7 @@ All of ours are lower, at $g^2=4$ and 20 by no more than about two of their stan
 | 2.828 | 0.8069(3), 0.8070(3) | 0.7829 |
 | 6.325 | 0.2178(3), 0.2172(6) | 0.2005 |
 
-**These states are much worse than at half filling.** The added pair starts at one fixed site, and the exact ground state is a superposition of all sites of its sublattice. At $g^2=6.325$ the variational energy is the mean of the two lowest exact levels, 0.2005 and 0.2359, as expected for a pair that stays. The energies on 4×4 with one, two and four pairs in `data/results.csv` have the same defect.
+**These states are much worse than at half filling.** The added pair starts at one fixed site, and the exact ground state is a superposition of all sites of its sublattice. At $g^2=6.325$ the variational energy is the mean of the two lowest exact levels, 0.2005 and 0.2359, as expected for a pair that stays. At the weaker couplings it is 0.005 to 0.006 below the mean of these levels. The energies on 4×4 with one, two and four pairs in `data/results.csv` have the same defect.
 
 ## SU(3)
 
@@ -259,6 +267,6 @@ python exact.py --colors 3 --largest 2 --flux 6 --g2 4 --fermions 9    # SU(3) w
 python exact.py --largest 5 --flux 16 --g2 2       # 40 minutes and 123 GB with an earlier version that stored the whole matrix
 ```
 
-Every stage of the optimization and the final sampling start new chains, half of them at random configurations. One random seed per point, except where noted.
+With traced fermions, every stage of the optimization and the final sampling start new chains, half of them at random configurations. With `--backflow` the chains continue through the optimization, except with `--refresh`, and only the final sampling starts new ones. `phase_diagram.py flux` starts all chains in the sector of `--start` and continues them. It then measures again from both sectors (`*_both`). One random seed per point, except where noted.
 
-`published.csv` contains numbers from the released data (CC BY 4.0).
+`published.csv` and `published_phase.csv` contain numbers from the released data (CC BY 4.0).

@@ -32,9 +32,19 @@ def main(output: Path) -> None:
             )
         axes[1].legend(loc="upper left")
         theirs = [r for r in released if r["quantity"] == "chiral"]
+        # The released point at 4×4 and g2 = 20 belongs to other parameters than its labels.
         for L, marker in ((4, "o"), (6, "s"), (8, "D")):
-            axes[2].plot(*pick(theirs, "g2", "value", L=L), marker + "--", mfc="none", color=f"{0.75 - L / 12:.2f}")
-            axes[2].plot(*pick(line, "g2", "chiral", L=L), marker + "-", label=f"{L}×{L}")
+            axes[2].plot(
+                *pick([r for r in theirs if (r["L"], r["g2"]) != ("4", "20")], "g2", "value", L=L),
+                marker + "--",
+                mfc="none",
+                color=f"{0.75 - L / 12:.2f}",
+            )
+            axes[2].plot(
+                *pick([r for r in line if float(r["chiral_rhat"]) < 1.1], "g2", "chiral", L=L),
+                marker + "-",
+                label=f"{L}×{L}",
+            )
         axes[2].set(xscale="log", xlabel="$g^2$", ylabel="chiral condensate", title=r"$\lambda=4/g^2$")
         axes[2].legend(loc="lower left")
         ng.plotting.savefig(figure, output, webp=output.with_suffix(".webp"))
