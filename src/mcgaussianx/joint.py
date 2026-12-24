@@ -8,10 +8,19 @@ $$
 \psi(x,n)=\psi_c(x)\,\langle n|\phi(x)\rangle\,e^{f(x,n)},
 $$
 
-with an optional factor $f$, for instance a neural network. A configuration is a dictionary of fields, and
-every field has its own move. The operators are those of `gaussianx.operator.local`; `hopping` adds fermions whose
-hopping amplitudes depend on the other fields. Without the factor, the mean of the local energy over $n$ at fixed $x$
-is the value from Wick's theorem, so trace the register whenever it is Gaussian: that has less noise.
+with an optional factor $f$, for instance a neural network. The second register may also hold bosons in displaced and
+squeezed states, a `SqueezedTarget`, and is then sampled in their coordinates $q$. A `backflow` changes the Gaussian
+state itself with the whole configuration $(x,n)$ or $(x,q)$: the orbitals of the fermions, or the coordinates at
+which the Gaussian of the bosons is evaluated,
+
+$$
+\langle q|\phi(x)\rangle\propto e^{-\xi^2/4},\qquad \xi=y+u(x,q),\qquad y=L(x)^T\big(q-d(x)\big).
+$$
+
+A configuration is a dictionary of fields, and every field has its own move. The operators are those of
+`gaussianx.operator.local`; `hopping` adds fermions whose hopping amplitudes depend on the other fields. Without factor
+and backflow, the mean of the local energy at fixed $x$ is the value from Wick's theorem, so trace the register
+whenever it is Gaussian: that has less noise.
 """
 
 from collections import Counter
@@ -25,7 +34,15 @@ import numpy as np
 from gaussianx.gaussian.fock_slater import bits_to_indices
 from gaussianx.gaussian.pfaffian import slogpf
 from gaussianx.operator.local import Hopping
-from gaussianx.vqs.conditional import Amplitude, Conditional, PairTarget, Product, SlaterTarget, kernel_ratio
+from gaussianx.vqs.conditional import (
+    Amplitude,
+    Conditional,
+    PairTarget,
+    Product,
+    SlaterTarget,
+    SqueezedTarget,
+    kernel_ratio,
+)
 from gaussianx.vqs.occupations import log_slater
 from jax import Array
 
@@ -33,11 +50,13 @@ __all__ = ["hopping", "sample_both"]
 
 
 def _registers(target: Any) -> tuple[type, ...]:
-    """Types of the registers of a target, all of which must have amplitudes of occupations."""
+    """Types of the registers of a target, all of which must have amplitudes of occupations, or a `SqueezedTarget`."""
+    if isinstance(target, SqueezedTarget):
+        return (SqueezedTarget,)
     registers = target.registers if isinstance(target, Product) else (target,)
     for r in registers:
         if not isinstance(r, SlaterTarget | PairTarget):
-            raise TypeError(f"There is no amplitude of occupations for a {type(r).__name__}.")
+            raise TypeError(f"A {type(r).__name__} cannot be sampled here.")
     return tuple(type(r) for r in registers)
 
 
@@ -58,18 +77,31 @@ class _Joint:
     on: str
     x: str | None
     factor: Callable | None
+    backflow: Callable | None
     pairs: int | None
 
     def __call__(self, params: dict, c: dict) -> Array:
         x = {k: v for k, v in c.items() if k != self.on} if self.x is None else c[self.x]
         value = self.control(params["control"], x)
+        if self.factor is not None:
+            value += self.factor(params["network"], c)
+        if self.registers == (SqueezedTarget,):
+            mean, root = self.map(params["target"], x)
+            value += SqueezedTarget.log_amplitude((mean, root), c[self.on])
+            if self.backflow is not None:
+                y = root.mT @ (c[self.on] - mean)
+                u = self.backflow(params["network"], c, y)
+                value -= u @ (2 * y + u) / 4  # from y^2 to (y + u)^2
+            return value
         # Orbitals of a Slater determinant or matrix of a paired state, one per register.
         matrices = self.map(params["target"], x)
+        if self.backflow is not None:
+            matrices = jax.tree.map(jnp.add, matrices, self.backflow(params["network"], c, matrices))
         matrices = matrices if isinstance(matrices, tuple) else (matrices,)
         parts = jnp.split(c[self.on].astype(int), np.cumsum([len(m) for m in matrices])[:-1])
         for kind, m, n in zip(self.registers, matrices, parts, strict=True):
             value += log_slater(m, n) if kind is SlaterTarget else _log_pairs(m, n, self.pairs)
-        return value if self.factor is None else value + self.factor(params["factor"], c)
+        return value
 
 
 def sample_both(
@@ -78,25 +110,33 @@ def sample_both(
     on: str = "fermion",
     x: str | None = None,
     factor: Callable[[Any, dict], Array] | None = None,
+    backflow: Callable[[Any, dict, Any], Any] | None = None,
     params: Any = None,
     pairs: int | None = None,
 ) -> Amplitude:
-    """Return the pure `state` as an amplitude of its control and of the occupations of its target.
+    r"""Return the pure `state` as an amplitude of its control and of the occupations or coordinates of its target.
 
     Parameters
     ----------
     state
-        A `Conditional` with an `Amplitude` as control. Its target is a `SlaterTarget`, a `PairTarget`, or a
-        `Product` of several of them.
+        A `Conditional` with an `Amplitude` as control. Its target is a `SlaterTarget`, a `PairTarget`, a
+        `Product` of several of them, or a `SqueezedTarget`.
     on
-        Name of the field of occupations, 0 or 1. The registers of a `Product` follow each other in it.
+        Name of the field of the target: occupations, 0 or 1, or the coordinates of a `SqueezedTarget`. The
+        registers of a `Product` follow each other in it.
         Every register holds as many particles as it has orbitals, or `2 * pairs` in a `PairTarget`, so use
         moves that conserve the number.
     x
         Name of the field that holds the configuration of the control. By default the control receives the
         dictionary of all other fields.
-    factor, params
-        `factor(params, configuration)` is added to the logarithm of the amplitude. Define it once, outside loops.
+    factor
+        `factor(params, configuration)` is added to the logarithm of the amplitude.
+    backflow
+        `backflow(params, configuration, reference)` returns a change of `reference` of the same shape: the matrix of
+        orbitals or of pairs (only the upper triangle is read), a tuple of them for a `Product`, or the scaled coordinates $y$ of a `SqueezedTarget`.
+        It changes the norm of the target at fixed $x$, so $|\psi_c(x)|^2$ is then no longer the distribution of $x$.
+    params
+        Parameters that `factor` and `backflow` both receive. Define the two functions once, outside loops.
     pairs
         Number of pairs, the same in every `PairTarget`.
     """
@@ -105,9 +145,11 @@ def sample_both(
     registers = _registers(state.target)
     if PairTarget in registers and pairs is None:
         raise ValueError("A PairTarget needs the number of `pairs`.")
-    joint = _Joint(state.control.log_psi, state.map, registers, on, x, factor, pairs)
+    joint = _Joint(state.control.log_psi, state.map, registers, on, x, factor, backflow, pairs)
     values = {"control": state.control.params, "target": state.params}
-    return Amplitude(values if factor is None else values | {"factor": params}, joint)
+    if factor is not None or backflow is not None:
+        values["network"] = params
+    return Amplitude(values, joint)
 
 
 @jax.tree_util.register_dataclass

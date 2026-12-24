@@ -1,0 +1,38 @@
+[
+ {
+  "model": "one",
+  "sites": 6,
+  "omega": 0.5,
+  "g": 1.5,
+  "exact_steps": 200,
+  "state": "gaussian",
+  "energy": -4.500255107737393,
+  "seconds": 29.7
+ },
+ {
+  "model": "one",
+  "sites": 6,
+  "omega": 0.5,
+  "g": 1.5,
+  "exact_steps": 200,
+  "chains": 1024,
+  "steps": 150,
+  "draws": 2,
+  "state": "backflow",
+  "seed": 0,
+  "path": [
+   1.2,
+   1.3,
+   1.4
+  ],
+  "energy": -4.736077010789891,
+  "energy_error": 0.00014732567123321315,
+  "energy_rhat": 0.9999827536360971,
+  "variance": 0.008890286249554758,
+  "acceptance": [
+   0.301,
+   0.752
+  ],
+  "seconds": 29.7
+ }
+]

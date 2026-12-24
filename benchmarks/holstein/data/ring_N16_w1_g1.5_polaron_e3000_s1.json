@@ -1,0 +1,13 @@
+[
+ {
+  "model": "ring",
+  "sites": 16,
+  "omega": 1.0,
+  "g": 1.5,
+  "exact_steps": 3000,
+  "state": "polaron",
+  "seed": 1,
+  "energy": -13.627961045329553,
+  "seconds": 485.8
+ }
+]
