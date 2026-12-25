@@ -138,7 +138,8 @@ def sample_fermions(args, lattice, H, traced, links, start=None):
     steps = (args.backflow_steps if start is None else args.large_steps) // 3
     block = args.refresh or max(steps, 1)
     sgd = cache(optax.sgd)  # `mc.minimize` compiles again for a new optimizer
-    for step, shift in ((0.02, 1e-2), (0.02, 1e-3), (0.005, 1e-3)):
+    stages = ((0.02, 1e-2), (0.02, 1e-3), (0.005, 1e-3))
+    for step, shift in stages:
         rate, values = sgd(min(step, 0.8 * float(H.longest_step))), []
         for done in range(0, max(steps, 1), block):
             if args.refresh:
@@ -161,7 +162,7 @@ def sample_fermions(args, lattice, H, traced, links, start=None):
                 single=args.single,
             )
             values.append(np.asarray(h.value) / lattice.n_sites)
-        if args.moving:
+        if args.moving and len(history) < len(stages) - 1:  # not after the last stage: the sampled matrices are noisy
             again = jax.random.fold_in(key, 1 + len(history))
             joint, chains = lowest_superposition(args, joint, terms, sampler, chains.x, again)
         history.append(np.concatenate(values))
@@ -300,6 +301,8 @@ def run(args) -> None:
         "fermion_electric": args.fermion_electric,
         "steps": 4 * (args.steps // 4),
         "chains": args.chains,
+        "warmup": args.warmup,
+        "draws": args.draws,
         "seed": args.seed,
     }
     for name, v in values.items():
@@ -356,6 +359,8 @@ def collect(args) -> None:
         "fermion_electric",
         "steps",
         "chains",
+        "warmup",
+        "draws",
         "seed",
         "energy_rhat",
         "variance",

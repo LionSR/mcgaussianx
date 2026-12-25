@@ -38,6 +38,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from gaussianx.gaussian.fock_slater import bits_to_indices
+from gaussianx.gaussian.pfaffian import det_smooth
 from gaussianx.vqs.conditional import Amplitude
 from gaussianx.vqs.occupations import log_slater
 from jax import Array
@@ -56,12 +57,18 @@ def _log_superposition(fixed: Array, moving: Array, weights: Array, columns: np.
     Q = jnp.linalg.qr(jax.lax.stop_gradient(fixed), mode="complete")[0]
     fixed, moving = Q.conj().T @ fixed, Q.conj().T @ moving
     top, bottom = fixed[:size], fixed[size:]
+    # Every determinant vanishes if the columns of `fixed` are linearly dependent.
+    vanishes = jnp.linalg.slogdet(top)[0] == 0
+    top = jnp.where(vanishes, jnp.eye(size, dtype=top.dtype), top)
     rest = moving[size:] - bottom @ jnp.linalg.solve(top, moving[:size])
     # Determinants of small entries would underflow in single precision.
     scale = jax.lax.stop_gradient(jnp.max(jnp.abs(rest)))
-    terms = jnp.linalg.det(jnp.moveaxis((rest / scale)[:, columns], 1, 0))
+    scale = jnp.where(scale > 0, scale, 1)
+    # The derivatives of `jnp.linalg.det` are wrong for singular terms, next to which others can be large.
+    terms = det_smooth(jnp.moveaxis((rest / scale)[:, columns], 1, 0))
     signs, logs = zip(*(jnp.linalg.slogdet(m) for m in (Q, top)), strict=True)
-    return jnp.log(signs[0] * signs[1] * (weights @ terms)) + sum(logs) + len(rest) * jnp.log(scale)
+    total = jnp.where(vanishes, 0, signs[0] * signs[1] * (weights @ terms))
+    return jnp.log(total) + sum(logs) + len(rest) * jnp.log(scale)
 
 
 @dataclass(frozen=True)
@@ -90,6 +97,8 @@ class GaugeBackflow:
         check_network("GaugeBackflow", self.matter.lattice, self.kernel)
         if self.moving and (len(self.matter.occupied) != 1 or not set(self.moving) <= set(self.matter.occupied[0])):
             raise ValueError("`moving` needs a single species and sites that it occupies.")
+        if self.moving and self.matter.lattice.group.colors == 1:
+            raise ValueError("`moving` needs SU(N): for U(1) the full sites fix the static charges.")
 
     @cached_property
     def _starts(self) -> tuple[list[int], list[int], list[tuple[int, ...]]]:

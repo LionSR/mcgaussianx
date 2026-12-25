@@ -11,7 +11,7 @@ from gaussianx.operator.local import Diagonal, Hopping, Kinetic, local_value
 from gaussianx.vqs.conditional import Amplitude, Conditional, FermiGibbs, PairTarget, SqueezedTarget
 
 import mcgaussianx as mc
-from mcgaussianx.gauge import SU2, U1, GaugeBackflow, GaugeLattice, GaugeMatter, KogutSusskind
+from mcgaussianx.gauge import SU2, SU3, U1, GaugeBackflow, GaugeLattice, GaugeMatter, KogutSusskind
 
 
 @pytest.fixture(autouse=True)
@@ -93,12 +93,17 @@ def test_backflow_starts_at_the_traced_state_and_keeps_the_gauge_symmetry(group,
     np.testing.assert_allclose(norm_and_energy(state, moved), (norm, energy), rtol=1e-9)
 
 
-def test_moving_fermions_are_a_superposition_of_determinants():
-    """Every term is the state with its sites fixed, up to a factor that does not depend on the occupations."""
-    lattice = GaugeLattice((2, 2), group=SU2())
-    links, n = lattice.random(jax.random.key(3)), occupations(8, 4)
+@pytest.mark.parametrize(
+    ("group", "sites", "moving"), [(SU2(), (1, 2), (1,)), (SU3(), (0, 1, 2), (1, 2))], ids=["SU2 one", "SU3 two"]
+)
+def test_moving_fermions_are_a_superposition_of_determinants(group, sites, moving):
+    """Every term is the state with its sites fixed, up to the norms of the determinants, which depend on the links."""
+    lattice = GaugeLattice((2, 2), group=group, staggered=group == SU3())
+    colors = group.colors
+    links, n = lattice.random(jax.random.key(3)), occupations(4 * colors, len(sites) * colors)
 
-    def log_psi(sites, moving=(), amplitudes=None):
+    def psi(sites, moving=(), amplitudes=None):
+        """The wavefunction for all occupations, and the determinant of the overlaps of the orbitals."""
         traced = GaugeMatter(lattice, (sites,), degree=2).state(hopping=0.7, flux=0.4)
         backflow = GaugeBackflow(traced.matter, width=4, moving=moving)
         params = backflow.state(traced).params
@@ -106,16 +111,27 @@ def test_moving_fermions_are_a_superposition_of_determinants():
         params["network"]["out"] = 0.1 * jax.random.normal(jax.random.key(4), out.shape)
         if moving:
             params["moving"] = jnp.stack([amplitudes.real, amplitudes.imag])
-        return jax.vmap(lambda n: backflow.log_psi(params, {"link": links, "fermion": n}))(n)
+        values = jax.vmap(lambda n: backflow.log_psi(params, {"link": links, "fermion": n}))(n)
+        (F,) = traced.matter.frames(traced.params, links)
+        return jnp.exp(values), jnp.linalg.det(F.conj().T @ F).real
 
-    total = 0
+    fixed = [x for x in sites if x not in moving]
+    free = [x for x in range(4) if x not in fixed]
+    terms, norms = zip(*(psi((*fixed, *A)) for A in itertools.combinations(free, len(moving))), strict=True)
     amplitudes = jnp.array([0.3 + 0.1j, -0.5, 0.8j])
-    for phi, site, unit in zip(amplitudes, (0, 1, 3), jnp.eye(3, dtype=complex), strict=True):
-        term = jnp.exp(log_psi((1, 2), (1,), unit))
-        factor = term / jnp.exp(log_psi((2, site)))
-        np.testing.assert_allclose(factor, factor[0], rtol=1e-10)
-        total += phi * term
-    np.testing.assert_allclose(jnp.exp(log_psi((1, 2), (1,), amplitudes)), total, rtol=1e-10)
+    expected = sum(phi * jnp.sqrt(norm) * term for phi, term, norm in zip(amplitudes, terms, norms, strict=True))
+    expected /= jnp.sqrt(sum(norms) / len(norms))
+    np.testing.assert_allclose(psi(sites, moving, amplitudes)[0], expected, atol=1e-10 * abs(expected).max())
+
+
+def test_moving_fermions_at_a_zero_of_the_wavefunction():
+    """Orbitals with one hop from the fixed site 0 vanish at the site across the plaquette."""
+    lattice = GaugeLattice((4, 4), group=SU2())
+    traced = GaugeMatter(lattice, ((0, 1),), degree=1).state()
+    state = GaugeBackflow(traced.matter, width=4, moving=(1,)).state(traced)
+    links = lattice.random(jax.random.key(3))
+    far = jnp.zeros(32, int).at[jnp.array([20, 21, 22, 23])].set(1)
+    assert state.log_psi(state.params, {"link": links, "fermion": far}).real == -jnp.inf
 
 
 def gaussian(width, x):
