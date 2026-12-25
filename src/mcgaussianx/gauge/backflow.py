@@ -27,6 +27,22 @@ $$
 
 All determinants share the columns of the fixed sites. After their elimination every term is a determinant of the size
 of the moving columns.
+
+With `charges` there are static charges in the fundamental representation at given sites. A static charge is a fermion
+that cannot leave its site, so it is one more row of the determinant,
+
+$$
+W_{(x,a),k}=\sum_c\sum_m\big(q_{mc}+\delta_m(x)\big)\big[T_m(h'/b)D_c\big]_{(x,a),k},
+$$
+
+with other coefficients $q$ than those of the dynamical fermions. For every pair of charges one more full site is among
+the starts $D_c$, that of one of the two charges. If both of its orbitals end at the two charges, they give the string
+$\epsilon W(x\to y)$ between them. If a dynamical fermion takes the place of a charge, the string is broken. One
+determinant contains both, and the state is a superposition of several with their own coefficients.
+
+The staggered signs of the hopping put half a flux quantum on every plaquette, so that in $h^2$ the two paths across a
+plaquette cancel. The magnetic energy prefers their sum. The rows and starts of charges therefore have a second set of
+polynomials, of $h'$ without these signs.
 """
 
 from collections.abc import Callable
@@ -44,7 +60,7 @@ from gaussianx.vqs.occupations import log_slater
 from jax import Array
 
 from .maps import check_network, convolve, real_parts
-from .matter import GaugeMatter, GaugeState, color_columns, covariant_orbitals
+from .matter import BOUND, GaugeMatter, GaugeState, color_columns, covariant_orbitals
 
 __all__ = ["GaugeBackflow"]
 
@@ -71,6 +87,12 @@ def _log_superposition(fixed: Array, moving: Array, weights: Array, columns: np.
     return jnp.log(total) + sum(logs) + len(rest) * jnp.log(scale)
 
 
+def _distinct(starts: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+    """The different columns of all `starts`, and where each column of `starts` is among them."""
+    columns, where = np.unique(np.concatenate(starts, axis=1), axis=1, return_inverse=True)
+    return columns, where.ravel()
+
+
 @dataclass(frozen=True)
 class GaugeBackflow:
     """Backflow for the determinants of `matter`, from `layers` convolutions with `width` channels.
@@ -83,6 +105,9 @@ class GaugeBackflow:
     `len(moving)` sites, taken from `moving` and the empty sites, with one free amplitude per set in `params["moving"]`,
     real and imaginary parts. The wavefunction is linear in them.
     The number of sets is a binomial coefficient, so this is meant for a few added baryons.
+
+    `charges` are the sites of static charges of SU(2), an even number, and consecutive entries form a pair. The
+    configuration then has the field `charge`, occupations of two colors per charge, one of them full.
     """
 
     matter: GaugeMatter
@@ -92,6 +117,10 @@ class GaugeBackflow:
     links: str = "link"
     on: str = "fermion"
     moving: tuple[int, ...] = ()
+    charges: tuple[int, ...] = ()
+    determinants: int = 4
+    """Number of determinants with `charges`."""
+    charge: str = "charge"
 
     def __post_init__(self):
         check_network("GaugeBackflow", self.matter.lattice, self.kernel)
@@ -99,6 +128,17 @@ class GaugeBackflow:
             raise ValueError("`moving` needs a single species and sites that it occupies.")
         if self.moving and self.matter.lattice.group.colors == 1:
             raise ValueError("`moving` needs SU(N): for U(1) the full sites fix the static charges.")
+        if self.charges and (
+            self.moving
+            or len(self.matter.occupied) != 1
+            or len(self.charges) % 2
+            or self.matter.lattice.group.colors != 2
+        ):
+            raise ValueError("`charges` needs SU(2), a single species, no `moving` sites, and pairs of charges.")
+        if len(set(self.charges)) != len(self.charges) or not set(self.charges) <= set(
+            range(self.matter.lattice.n_sites)
+        ):
+            raise ValueError("`charges` needs different sites of the lattice.")
 
     @cached_property
     def _starts(self) -> tuple[list[int], list[int], list[tuple[int, ...]]]:
@@ -108,13 +148,18 @@ class GaugeBackflow:
         return fixed, free, list(combinations(range(len(free)), len(self.moving)))
 
     @property
+    def _rows(self) -> int:
+        """Kinds of rows with their own corrections: the species, and the static charges."""
+        return len(self.matter.occupied) + bool(self.charges)
+
+    @property
     def _outputs(self) -> int:
-        """Per site and species: corrections of all coefficients and of the hops along two axes, real and imaginary."""
-        return 2 * len(self.matter.occupied) * (self.matter.degree + 1 + 2)
+        """Per site and kind of row: corrections of all coefficients and of the hops along two axes, real and imaginary."""
+        return 2 * self._rows * (self.matter.degree + 1 + 2)
 
     def init(self, key: Array) -> dict:
         """Random hidden layers and zero output, so that the corrections start at zero."""
-        inputs = len(self.matter.occupied) + 1 + 3 * (1 + self.matter.lattice.group.complex_traces)
+        inputs = self._rows + 1 + 3 * (1 + self.matter.lattice.group.complex_traces)
         sizes = [inputs, *[self.width] * self.layers]
         hidden = [
             {
@@ -126,18 +171,20 @@ class GaugeBackflow:
         return {"hidden": hidden, "out": jnp.zeros((self._outputs, sizes[-1], self.kernel, self.kernel))}
 
     def corrections(self, params: dict, links: Array, n: Array) -> tuple[Array, Array]:
-        r"""$\delta_m(x)$ of shape `(species, degree + 1, sites)` and $a_l$ of shape `(species, links)`."""
+        r"""$\delta_m(x)$ of shape `(rows, degree + 1, sites)` and $a_l$ of shape `(rows, links)`, see `_rows`."""
         lattice, species = self.matter.lattice, len(self.matter.occupied)
         number = n.reshape(species, lattice.n_sites, -1).sum(-1) * 2 / lattice.group.colors - 1
         traces = jnp.concatenate((lattice.plaquette_traces(links)[None], lattice.lines_through(links)))
+        if self.charges:
+            number = jnp.concatenate((number, jnp.zeros((1, lattice.n_sites)).at[0, np.array(self.charges)].set(1)))
         image = jnp.concatenate((number, lattice.signs[None], *real_parts(lattice, traces)), dtype=links.dtype)
         image = image.reshape(-1, *lattice.shape)
         for depth, layer in enumerate(params["hidden"]):
             new = jnp.tanh(convolve(layer["kernel"], image) + layer["bias"][:, None, None])
             image = image + new if depth else new
-        real, imag = convolve(params["out"], image).reshape(2, species, -1, lattice.n_sites)
+        real, imag = convolve(params["out"], image).reshape(2, self._rows, -1, lattice.n_sites)
         out = real + 1j * imag
-        return out[:, :-2], out[:, -2:].reshape(species, -1)
+        return out[:, :-2], out[:, -2:].reshape(self._rows, -1)
 
     def log_psi(self, params: dict, c: dict) -> Array:
         """Logarithm of the amplitude of links and occupations."""
@@ -146,17 +193,20 @@ class GaugeBackflow:
         links = matter.backflow(params["target"]["links"], lattice, theta)
         delta, amplitudes = self.corrections(params["network"], theta, n)
 
-        def row(s, coefficients, starts):
-            """Orbitals of one species that start at each of `starts`."""
-            hop = lattice.hop(links, 1 + amplitudes[s])
-            start = jnp.concatenate(starts, axis=1).astype(delta.dtype)
+        def row(s, coefficients, starts, signs=1):
+            """Orbitals of one species that start at each of `starts`. `signs` multiply the hops along all links."""
+            hop = lattice.hop(links, signs * (1 + amplitudes[s]))
+            start, shared = _distinct(starts)
             columns = jnp.repeat(coefficients, np.array([D.shape[1] for D in starts]), axis=0)
             corrections = jnp.repeat(delta[s], lattice.group.colors, axis=1)
-            return covariant_orbitals(columns.T[:, None] + corrections[..., None], hop, start)
+            start = jnp.asarray(start, delta.dtype)
+            return covariant_orbitals(columns.T[:, None] + corrections[..., None], hop, start, shared)
 
         value = matter.log_loops(params["control"], theta)
         if self.moving:
             return value + self._log_moving(params, theta, links, n, row)
+        if self.charges:
+            return value + self._log_charged(params, links, c, row)
         first = 0
         size = lattice.n_sites * lattice.group.colors
         frames = matter.frames(params["target"], theta)
@@ -193,10 +243,75 @@ class GaugeBackflow:
         norm = jnp.linalg.slogdet(top)[1] + jax.nn.logsumexp(norms) - jnp.log(len(sets))
         return value - norm / 2
 
-    def state(self, traced: GaugeState, key: Array | None = None) -> Amplitude:
+    def _log_charged(self, params: dict, links: Array, c: dict, row: Callable) -> Array:
+        r"""The determinants with the rows of the static charges, divided by the root of the mean of $\det F^\dagger F$.
+
+        $F$ has the orbitals without the network, on all dynamical modes and those of the charges. It counts states
+        without exactly one color per charge too, so this factor is not the norm of the fermions, but it is gauge invariant.
+        """
+        lattice, occupied = self.matter.lattice, self.matter.occupied[0]
+        colors, count = lattice.group.colors, self.determinants
+        identity = np.eye(lattice.n_sites * colors)
+        # Every other determinant starts at the second charge of each pair, so that both ends of a string are alike.
+        sites = [x for k in range(count) for x in (occupied, self.charges[k % 2 :: 2])]
+        starts = [identity[:, color_columns(x, colors)] for x in sites]
+        modes = color_columns(self.charges, colors)
+
+        def plain(light, heavy, signs):
+            """Both kinds of rows without the network. They have the same hops, so $h$ acts only once."""
+            start, shared = _distinct(starts)
+            widths = np.array([D.shape[1] for D in starts])
+            columns = jnp.concatenate([jnp.repeat(q, widths, axis=0) for q in (light, heavy)])
+            start = jnp.asarray(start, jnp.result_type(links, 1j))
+            both = covariant_orbitals(columns.T[:, None], lattice.hop(links, signs), start, np.tile(shared, 2))
+            light, heavy = jnp.split(both, 2, axis=1)
+            return jnp.concatenate((light, heavy[modes]))
+
+        W = F = 0
+        all_signs = jnp.asarray(np.stack((np.ones(lattice.n_links), lattice.signs_of_hops)), links.dtype)
+        for q, signs in zip(params["charges"], all_signs, strict=True):
+            light, heavy = q.reshape(2, 2 * count, -1)
+            W += jnp.concatenate((row(0, light, starts, signs), row(1, heavy, starts, signs)[modes]))
+            F += plain(light, heavy, signs)
+        W, F = (jnp.moveaxis(v.reshape(len(v), count, -1), 1, 0) for v in (W, F))
+        bits = jnp.concatenate((c[self.on], c[self.charge]))
+        W = W[:, bits_to_indices(bits, W.shape[-1])]
+        # The largest determinant becomes one. A logarithm of each would have no derivative where one of them vanishes.
+        scale = jax.lax.stop_gradient(jnp.max(jnp.linalg.slogdet(W)[1])) / W.shape[-1]
+        scale = jnp.where(jnp.isfinite(scale), scale, 0)
+        weights = params["weights"][0] + 1j * params["weights"][1]
+        norms = jnp.linalg.slogdet(F.conj().mT @ F)[1]
+        norm = jax.nn.logsumexp(norms) - jnp.log(count)
+        return jnp.log(weights @ det_smooth(W * jnp.exp(-scale))) + W.shape[-1] * scale - norm / 2
+
+    def _string(self, g: Array) -> Array:
+        """Coefficients of the vacuum times the shortest strings between the charges of each pair, for one determinant."""
+        lattice = self.matter.lattice
+        a, b = (
+            np.array(np.unravel_index(self.charges, lattice.shape))
+            .reshape(len(lattice.shape), -1, 2)
+            .transpose(2, 0, 1)
+        )
+        steps = np.abs(a - b)
+        if lattice.periodic:
+            steps = np.minimum(steps, np.array(lattice.shape)[:, None] - steps)
+        lengths = np.unique(steps.sum(0))
+        if max(lengths) >= len(g):
+            raise ValueError("The degree of the polynomial must reach the distance of the charges.")
+        # Without the signs of the hops, in which shortest paths would cancel. T_n(h/b) contains 2^(n-1) (h/b)^n.
+        heavy = np.zeros(len(g))
+        heavy[0] = 1
+        heavy[lengths] = BOUND**lengths / 2.0 ** (lengths - 1)
+        return jnp.zeros((2, 2, 1, 2, len(g)), g.dtype).at[0, 0, :, 0].set(g).at[1, 1, :, 1].set(heavy)
+
+    def state(self, traced: GaugeState, key: Array | None = None, string: bool = False) -> Amplitude:
         """The state `traced` of `matter` with sampled fermions and a network that is still zero.
 
         With `moving` the first amplitudes have random phases, and the state is not equal to `traced`.
+
+        With `charges` the state starts near a broken string, where fermions screen the charges, or with `string` near
+        the vacuum times an unbroken string. The minimization did not find an unbroken string from the first start, and a
+        mixture of both starts kept a high energy, so compare the energies of the two.
         """
         if traced.matter != self.matter:
             raise ValueError("`traced` must be a state of `matter`.")
@@ -207,4 +322,15 @@ class GaugeBackflow:
             # Random phases, since a symmetric start would stay in its symmetry sector.
             phase = 2 * jnp.pi * jax.random.uniform(jax.random.fold_in(key, 100), len(self._starts[2]))
             params["moving"] = jnp.array([jnp.cos(phase), jnp.sin(phase)])
+        if self.charges:
+            # Near the polynomial of the vacuum. Equal rows for a charge and a fermion on its site would exclude each other.
+            g = traced.params["g"][0]
+            keys = jax.random.split(jax.random.fold_in(key, 100))
+            # Axes: hops with and without the staggered signs, rows of fermions and of charges, determinants, starts at
+            # the full sites and at the charges, degrees.
+            noise = jax.random.normal(keys[0], (2, 2, self.determinants, 2, len(g)), g.dtype)
+            q = (g * (1 + noise / 2) / 2).at[:, 0, :, 0].set(jnp.stack((g, 0 * g))[:, None])
+            params["charges"] = self._string(g) + g * noise / 20 if string else q
+            phase = 2 * jnp.pi * jax.random.uniform(keys[1], self.determinants)
+            params["weights"] = jnp.array([jnp.cos(phase), jnp.sin(phase)])
         return Amplitude(params, self.log_psi)

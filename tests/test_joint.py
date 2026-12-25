@@ -46,39 +46,45 @@ def test_mean_over_occupations_is_wicks_theorem(group):
 
 
 @pytest.mark.parametrize(
-    ("group", "occupied", "canted", "moving"),
+    ("group", "occupied", "canted", "options"),
     [
-        (U1(), ((1, 2), (0, 3)), False, ()),
-        (U1(), ((1, 2), (0, 3)), True, ()),
-        (SU2(), ((1, 2),), False, ()),
-        (SU2(), ((1, 2),), False, (1,)),
+        (U1(), ((1, 2), (0, 3)), False, {}),
+        (U1(), ((1, 2), (0, 3)), True, {}),
+        (SU2(), ((1, 2),), False, {}),
+        (SU2(), ((1, 2),), False, {"moving": (1,)}),
+        (SU2(), ((1, 2),), False, {"charges": (0, 1)}),
     ],
-    ids=["U1", "U1 canted", "SU2", "SU2 moving"],
+    ids=["U1", "U1 canted", "SU2", "SU2 moving", "SU2 charges"],
 )
-def test_backflow_starts_at_the_traced_state_and_keeps_the_gauge_symmetry(group, occupied, canted, moving):
+def test_backflow_starts_at_the_traced_state_and_keeps_the_gauge_symmetry(group, occupied, canted, options):
     """Norm and energy at fixed links, summed over all occupations. A gauge transformation mixes the colors.
 
-    With `moving` the state does not start at the traced one, and only the symmetry is checked.
+    With `moving` or `charges` the state does not start at the traced one, and only the symmetry is checked.
     """
     lattice = GaugeLattice((2, 2), group=group)
     H = KogutSusskind(lattice, *map(jnp.asarray, (0.7, 1.1, 0.8, 0.3)), jnp.zeros(len(occupied)))
     traced = GaugeMatter(lattice, occupied, degree=2, canted=canted).state(hopping=0.7, flux=0.4)
-    state = GaugeBackflow(traced.matter, width=4, moving=moving).state(traced)
+    state = GaugeBackflow(traced.matter, width=4, **options).state(traced)
     theta = lattice.random(jax.random.key(3))
     if canted or len(occupied) == 1:
         n = occupations(8, 4)
     else:
         n = jnp.asarray([jnp.concatenate(rows) for rows in itertools.product(occupations(4, 2), repeat=2)])
 
+    x = {"fermion": n}
+    if "charges" in options:
+        colors = jnp.asarray([[1, 0, 1, 0], [1, 0, 0, 1], [0, 1, 1, 0], [0, 1, 0, 1]])
+        x = {"fermion": jnp.repeat(n, 4, axis=0), "charge": jnp.tile(colors, (len(n), 1))}
+
     @jax.jit
     def norm_and_energy(state, theta):
-        x = {"link": jnp.tile(theta, (len(n), *[1] * theta.ndim)), "fermion": n}
-        weight = jnp.exp(jax.vmap(state.log_probability)(x))
-        return jnp.sum(weight), weight @ local_value(H.sampled(), state, x) / jnp.sum(weight)
+        c = x | {"link": jnp.tile(theta, (len(x["fermion"]), *[1] * theta.ndim))}
+        weight = jnp.exp(jax.vmap(state.log_probability)(c))
+        return jnp.sum(weight), weight @ local_value(H.sampled(), state, c) / jnp.sum(weight)
 
     norm, energy = norm_and_energy(state, theta)
     log_weight = jnp.log(norm)
-    if not moving:
+    if not options:
         np.testing.assert_allclose(log_weight, traced.log_probability(theta), atol=1e-12)
         np.testing.assert_allclose(energy, H.local(traced, theta), rtol=1e-10)
 
@@ -132,6 +138,21 @@ def test_moving_fermions_at_a_zero_of_the_wavefunction():
     links = lattice.random(jax.random.key(3))
     far = jnp.zeros(32, int).at[jnp.array([20, 21, 22, 23])].set(1)
     assert state.log_psi(state.params, {"link": links, "fermion": far}).real == -jnp.inf
+
+
+def test_static_charges_where_one_determinant_vanishes():
+    """Without hops, a determinant that starts at the first charge has a row of zeros if the second charge needs its start."""
+    lattice = GaugeLattice((2, 2), group=SU2())
+    traced = GaugeMatter(lattice, ((1, 2),), degree=0).state()
+    state = GaugeBackflow(traced.matter, width=4, charges=(0, 1), determinants=2).state(traced)
+    c = {
+        "link": lattice.random(jax.random.key(3)),
+        "fermion": jnp.array([1, 0, 1, 0, 1, 1, 0, 0]),
+        "charge": jnp.array([0, 1, 0, 1]),
+    }
+    value, slopes = jax.value_and_grad(lambda p: state.log_psi(p, c).real)(state.params)
+    assert jnp.isfinite(value)
+    assert all(jnp.all(jnp.isfinite(v)) for v in jax.tree.leaves(slopes))
 
 
 def gaussian(width, x):
