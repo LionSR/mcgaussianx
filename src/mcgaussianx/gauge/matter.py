@@ -52,6 +52,12 @@ def covariant_orbitals(coefficients: Array, hop: Callable, start: Array) -> Arra
     return jax.lax.scan(step, (start, first, total + coefficients[1] * first), coefficients[2:])[0][2]
 
 
+def color_columns(sites, colors: int) -> np.ndarray:
+    """Numbers of all colors of `sites`, along the last axis."""
+    sites = np.asarray(sites, int)
+    return (colors * sites[..., None] + np.arange(colors)).reshape(*sites.shape[:-1], -1)
+
+
 def orthonormalizer(frame: Array) -> Array:
     """Matrix that makes the columns of `frame` orthonormal by multiplication from the right."""
     L = jnp.linalg.cholesky(frame.conj().T @ frame)
@@ -162,7 +168,7 @@ class GaugeMatter:
         """
         colors = self.lattice.group.colors
         identity = np.eye(self.lattice.n_sites * colors)
-        starts = [identity[:, (colors * np.array(o)[:, None] + np.arange(colors)).ravel()] for o in self.occupied]
+        starts = [identity[:, color_columns(o, colors)] for o in self.occupied]
         if self.canted:
             return [(params["g"], starts)]
         return [(g[None, None], [D]) for g, D in zip(params["g"], starts, strict=True)]

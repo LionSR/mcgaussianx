@@ -17,30 +17,72 @@ projected covariant determinants, and Gauss's law holds exactly for U(1), SU(2) 
 The orbitals depend on what is measured, so Wick's theorem does not apply and the fermions are sampled together with
 the links. This is the backflow of Luo and Clark (arXiv:1807.10770) with covariant orbitals. Chen, Luo, Hu and
 Clark (arXiv:2212.06835) use backflow for the phase of a compact QED state in the basis of the electric field.
+
+A determinant whose orbitals start at a fixed set of full sites is not translation invariant when fermions are added
+to half filling. With `moving` the state is a superposition of determinants with other full sites $A$ for them,
+
+$$
+\det[W]_n\to\sum_A\varphi_A\det\big[W_{\mathrm{fixed}}\,|\,W_A\big]_n .
+$$
+
+All determinants share the columns of the fixed sites. After their elimination every term is a determinant of the size
+of the moving columns.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import cached_property
+from itertools import combinations
 
 import jax
 import jax.numpy as jnp
 import numpy as np
+from gaussianx.gaussian.fock_slater import bits_to_indices
+from gaussianx.gaussian.pfaffian import det_smooth
 from gaussianx.vqs.conditional import Amplitude
 from gaussianx.vqs.occupations import log_slater
 from jax import Array
 
 from .maps import check_network, convolve, real_parts
-from .matter import GaugeMatter, GaugeState, covariant_orbitals
+from .matter import GaugeMatter, GaugeState, color_columns, covariant_orbitals
 
 __all__ = ["GaugeBackflow"]
+
+
+def _log_superposition(fixed: Array, moving: Array, weights: Array, columns: np.ndarray) -> Array:
+    r"""$\ln\sum_A\varphi_A\det[$ `fixed` $|$ `moving` $_A]$, where row $A$ of `columns` selects columns of `moving`."""
+    size = fixed.shape[1]
+    # The first rows of `fixed` can be singular, so a unitary Q moves its weight there. The result is the same for every
+    # constant unitary Q, so the derivatives do not need those of Q.
+    Q = jnp.linalg.qr(jax.lax.stop_gradient(fixed), mode="complete")[0]
+    fixed, moving = Q.conj().T @ fixed, Q.conj().T @ moving
+    top, bottom = fixed[:size], fixed[size:]
+    # Every determinant vanishes if the columns of `fixed` are linearly dependent.
+    vanishes = jnp.linalg.slogdet(top)[0] == 0
+    top = jnp.where(vanishes, jnp.eye(size, dtype=top.dtype), top)
+    rest = moving[size:] - bottom @ jnp.linalg.solve(top, moving[:size])
+    # Determinants of small entries would underflow in single precision.
+    scale = jax.lax.stop_gradient(jnp.max(jnp.abs(rest)))
+    scale = jnp.where(scale > 0, scale, 1)
+    # The derivatives of `jnp.linalg.det` are wrong for singular terms, next to which others can be large.
+    terms = det_smooth(jnp.moveaxis((rest / scale)[:, columns], 1, 0))
+    signs, logs = zip(*(jnp.linalg.slogdet(m) for m in (Q, top)), strict=True)
+    total = jnp.where(vanishes, 0, signs[0] * signs[1] * (weights @ terms))
+    return jnp.log(total) + sum(logs) + len(rest) * jnp.log(scale)
 
 
 @dataclass(frozen=True)
 class GaugeBackflow:
     """Backflow for the determinants of `matter`, from `layers` convolutions with `width` channels.
 
-    `state(traced)` continues a state of `matter` and starts equal to it. A configuration is a dictionary with the
+    `state(traced)` continues a state of `matter` and, without `moving`, starts equal to it. A configuration is a dictionary with the
     fields `links` and `on`; the occupations are ordered by species, then sites, then colors, as in
     `KogutSusskind.sampled`.
+
+    `moving` are sites of the only species in `matter.occupied`. The state is then a superposition over all sets of
+    `len(moving)` sites, taken from `moving` and the empty sites, with one free amplitude per set in `params["moving"]`,
+    real and imaginary parts. The wavefunction is linear in them.
+    The number of sets is a binomial coefficient, so this is meant for a few added baryons.
     """
 
     matter: GaugeMatter
@@ -49,9 +91,21 @@ class GaugeBackflow:
     kernel: int = 3
     links: str = "link"
     on: str = "fermion"
+    moving: tuple[int, ...] = ()
 
     def __post_init__(self):
         check_network("GaugeBackflow", self.matter.lattice, self.kernel)
+        if self.moving and (len(self.matter.occupied) != 1 or not set(self.moving) <= set(self.matter.occupied[0])):
+            raise ValueError("`moving` needs a single species and sites that it occupies.")
+        if self.moving and self.matter.lattice.group.colors == 1:
+            raise ValueError("`moving` needs SU(N): for U(1) the full sites fix the static charges.")
+
+    @cached_property
+    def _starts(self) -> tuple[list[int], list[int], list[tuple[int, ...]]]:
+        """The fixed sites, the sites where the moving fermions can start, and all sets of the latter."""
+        fixed = [x for x in self.matter.occupied[0] if x not in self.moving]
+        free = [x for x in range(self.matter.lattice.n_sites) if x not in fixed]
+        return fixed, free, list(combinations(range(len(free)), len(self.moving)))
 
     @property
     def _outputs(self) -> int:
@@ -101,6 +155,8 @@ class GaugeBackflow:
             return covariant_orbitals(columns.T[:, None] + corrections[..., None], hop, start)
 
         value = matter.log_loops(params["control"], theta)
+        if self.moving:
+            return value + self._log_moving(params, theta, links, n, row)
         first = 0
         size = lattice.n_sites * lattice.group.colors
         frames = matter.frames(params["target"], theta)
@@ -112,10 +168,43 @@ class GaugeBackflow:
             first += species
         return value
 
+    def _log_moving(self, params: dict, theta: Array, links: Array, n: Array, row: Callable) -> Array:
+        r"""The superposition of determinants, divided by the root of the mean of $\det F_A^\dagger F_A$.
+
+        This factor is gauge invariant and does not depend on $\varphi$, so that the state is linear in $\varphi$.
+        """
+        lattice, colors = self.matter.lattice, self.matter.lattice.group.colors
+        fixed, free, sets = self._starts
+        weights = params["moving"][0] + 1j * params["moving"][1]
+        columns = color_columns(sets, colors)
+        g = params["target"]["g"][:1]
+        start = np.eye(lattice.n_sites * colors)[:, color_columns(fixed + free, colors)]
+        size = colors * len(fixed)
+
+        occupied = bits_to_indices(n, size + colors * len(self.moving))
+        W = row(0, g, [start])[occupied]
+        value = _log_superposition(W[:, :size], W[:, size:], weights, columns)
+
+        F = covariant_orbitals(g[0], lattice.hop(links), jnp.asarray(start, W.dtype))
+        gram = F.conj().T @ F
+        top, side = gram[:size, :size], gram[:size, size:]
+        rest = gram[size:, size:] - side.conj().T @ jnp.linalg.solve(top, side)
+        norms = jnp.linalg.slogdet(rest[columns[:, :, None], columns[:, None]])[1]
+        norm = jnp.linalg.slogdet(top)[1] + jax.nn.logsumexp(norms) - jnp.log(len(sets))
+        return value - norm / 2
+
     def state(self, traced: GaugeState, key: Array | None = None) -> Amplitude:
-        """The state `traced` of `matter` with sampled fermions and a network that is still zero."""
+        """The state `traced` of `matter` with sampled fermions and a network that is still zero.
+
+        With `moving` the first amplitudes have random phases, and the state is not equal to `traced`.
+        """
         if traced.matter != self.matter:
             raise ValueError("`traced` must be a state of `matter`.")
-        network = self.init(jax.random.key(0) if key is None else key)
+        key = jax.random.key(0) if key is None else key
+        network = self.init(key)
         params = {"control": traced.control.params, "target": traced.params, "network": network}
+        if self.moving:
+            # Random phases, since a symmetric start would stay in its symmetry sector.
+            phase = 2 * jnp.pi * jax.random.uniform(jax.random.fold_in(key, 100), len(self._starts[2]))
+            params["moving"] = jnp.array([jnp.cos(phase), jnp.sin(phase)])
         return Amplitude(params, self.log_psi)
