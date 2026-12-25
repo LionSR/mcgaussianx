@@ -52,14 +52,15 @@ def test_mean_over_occupations_is_wicks_theorem(group):
         (U1(), ((1, 2), (0, 3)), True, {}),
         (SU2(), ((1, 2),), False, {}),
         (SU2(), ((1, 2),), False, {"moving": (1,)}),
+        (SU2(), ((1, 2),), False, {"starts": ((1, 2), (0, 3))}),
         (SU2(), ((1, 2),), False, {"charges": (0, 1)}),
     ],
-    ids=["U1", "U1 canted", "SU2", "SU2 moving", "SU2 charges"],
+    ids=["U1", "U1 canted", "SU2", "SU2 moving", "SU2 starts", "SU2 charges"],
 )
 def test_backflow_starts_at_the_traced_state_and_keeps_the_gauge_symmetry(group, occupied, canted, options):
     """Norm and energy at fixed links, summed over all occupations. A gauge transformation mixes the colors.
 
-    With `moving` or `charges` the state does not start at the traced one, and only the symmetry is checked.
+    With `moving`, `starts` or `charges` the state does not start at the traced one, and only the symmetry is checked.
     """
     lattice = GaugeLattice((2, 2), group=group)
     H = KogutSusskind(lattice, *map(jnp.asarray, (0.7, 1.1, 0.8, 0.3)), jnp.zeros(len(occupied)))
@@ -100,34 +101,38 @@ def test_backflow_starts_at_the_traced_state_and_keeps_the_gauge_symmetry(group,
 
 
 @pytest.mark.parametrize(
-    ("group", "sites", "moving"), [(SU2(), (1, 2), (1,)), (SU3(), (0, 1, 2), (1, 2))], ids=["SU2 one", "SU3 two"]
+    ("group", "sites", "options", "sets"),
+    [
+        (SU2(), (1, 2), {"moving": (1,)}, ((2, 0), (2, 1), (2, 3))),
+        (SU3(), (0, 1, 2), {"moving": (1, 2)}, ((0, 1, 2), (0, 1, 3), (0, 2, 3))),
+        (SU2(), (1, 2), {"starts": ((1, 2), (0, 3), (0, 2))}, ((1, 2), (0, 3), (0, 2))),
+    ],
+    ids=["SU2 one", "SU3 two", "SU2 starts"],
 )
-def test_moving_fermions_are_a_superposition_of_determinants(group, sites, moving):
+def test_moving_fermions_are_a_superposition_of_determinants(group, sites, options, sets):
     """Every term is the state with its sites fixed, up to the norms of the determinants, which depend on the links."""
     lattice = GaugeLattice((2, 2), group=group, staggered=group == SU3())
     colors = group.colors
     links, n = lattice.random(jax.random.key(3)), occupations(4 * colors, len(sites) * colors)
 
-    def psi(sites, moving=(), amplitudes=None):
+    def psi(sites, amplitudes=None, **options):
         """The wavefunction for all occupations, and the determinant of the overlaps of the orbitals."""
         traced = GaugeMatter(lattice, (sites,), degree=2).state(hopping=0.7, flux=0.4)
-        backflow = GaugeBackflow(traced.matter, width=4, moving=moving)
+        backflow = GaugeBackflow(traced.matter, width=4, **options)
         params = backflow.state(traced).params
         out = params["network"]["out"]
         params["network"]["out"] = 0.1 * jax.random.normal(jax.random.key(4), out.shape)
-        if moving:
+        if options:
             params["moving"] = jnp.stack([amplitudes.real, amplitudes.imag])
         values = jax.vmap(lambda n: backflow.log_psi(params, {"link": links, "fermion": n}))(n)
         (F,) = traced.matter.frames(traced.params, links)
         return jnp.exp(values), jnp.linalg.det(F.conj().T @ F).real
 
-    fixed = [x for x in sites if x not in moving]
-    free = [x for x in range(4) if x not in fixed]
-    terms, norms = zip(*(psi((*fixed, *A)) for A in itertools.combinations(free, len(moving))), strict=True)
+    terms, norms = zip(*map(psi, sets), strict=True)
     amplitudes = jnp.array([0.3 + 0.1j, -0.5, 0.8j])
     expected = sum(phi * jnp.sqrt(norm) * term for phi, term, norm in zip(amplitudes, terms, norms, strict=True))
     expected /= jnp.sqrt(sum(norms) / len(norms))
-    np.testing.assert_allclose(psi(sites, moving, amplitudes)[0], expected, atol=1e-10 * abs(expected).max())
+    np.testing.assert_allclose(psi(sites, amplitudes, **options)[0], expected, atol=1e-10 * abs(expected).max())
 
 
 def test_moving_fermions_at_a_zero_of_the_wavefunction():

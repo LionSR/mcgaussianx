@@ -17,6 +17,7 @@ import json
 import time
 from dataclasses import dataclass
 from functools import cache
+from itertools import combinations
 from pathlib import Path
 from typing import ClassVar
 
@@ -68,7 +69,7 @@ class ScaledElectric(KogutSusskind):
 
 @jax.jit
 def single_determinants(state, terms, x):
-    """Ratio of every determinant of a state with `moving` to the state itself, and this ratio times its local energy."""
+    """Ratio of every determinant of a state with `starts` to the state itself, and this ratio times its local energy."""
     count = state.params["moving"].shape[1]
 
     def log_psi(state):
@@ -114,15 +115,33 @@ def lowest_superposition(args, state, terms, sampler, x, key, draws=4):
     return state, sampler.warmup(state, sampler.init(jax.random.fold_in(key, 1), state, chains.x), args.warmup)
 
 
+def starting_sites(args, lattice, occupied):
+    """The sets of full sites from which the determinants of the superposition start.
+
+    Without `--moving` the first set is `occupied`, the full sites of the traced state.
+    """
+    odd, even = (set(np.flatnonzero(lattice.signs == s).tolist()) for s in (-1, 1))
+    sets = [set(occupied)]
+    if args.moving:
+        sets = [odd | set(A) for A in combinations(sorted(even), args.baryons)]
+    if "pairs" in args.starts:
+        sets += [A - {x} | {y} for A in sets for x in sorted(A & odd) for y in sorted(even - A)]
+    if "shifted" in args.starts:
+        moved = lattice.shifted(0, -1)
+        sets += [{int(moved[x]) for x in A} for A in sets]
+    return tuple(dict.fromkeys(tuple(sorted(A)) for A in sets))
+
+
 def sample_fermions(args, lattice, H, traced, links, start=None):
     """Let the orbitals of the optimized state depend on the occupations, and minimize again with both sampled.
 
     `start` are parameters from a smaller lattice. Then fewer steps with fewer samples are enough.
     Returns the state, the sampler, configurations to start from, the energies per site and the observables.
     """
-    moving = tuple(x for x in traced.matter.occupied[0] if lattice.signs[x] > 0) if args.moving else ()
+    superposed = args.moving or args.starts
+    starts = starting_sites(args, lattice, traced.matter.occupied[0]) if superposed else ()
     charges = {"charges": tuple(args.charges), "determinants": args.determinants}
-    ansatz = GaugeBackflow(traced.matter, width=args.width, moving=moving, **charges)
+    ansatz = GaugeBackflow(traced.matter, width=args.width, starts=starts, **charges)
     joint = ansatz.state(traced, jax.random.key(args.seed), string=args.string)
     if start is not None:
         joint = copy.replace(joint, params=start)
@@ -141,7 +160,7 @@ def sample_fermions(args, lattice, H, traced, links, start=None):
         first["charge"] = jnp.tile(jnp.array([1, 0, 0, 1]), (len(links), len(args.charges) // 2))
     chains = sampler.warmup(joint, sampler.init(jax.random.key(args.seed), joint, first), args.warmup)
     history, key = [], jax.random.key(args.seed + 1)
-    if args.moving:
+    if starts:
         joint, chains = lowest_superposition(args, joint, terms, sampler, chains.x, jax.random.fold_in(key, 0))
     steps = (args.backflow_steps if start is None else args.large_steps) // 3
     block = args.refresh or max(steps, 1)
@@ -170,7 +189,7 @@ def sample_fermions(args, lattice, H, traced, links, start=None):
                 single=args.single,
             )
             values.append(np.asarray(h.value) / lattice.n_sites)
-        if args.moving and len(history) < len(stages) - 1:  # not after the last stage: the sampled matrices are noisy
+        if starts and len(history) < len(stages) - 1:  # not after the last stage: the sampled matrices are noisy
             again = jax.random.fold_in(key, 1 + len(history))
             joint, chains = lowest_superposition(args, joint, terms, sampler, chains.x, again)
         history.append(np.concatenate(values))
@@ -302,7 +321,9 @@ def run(args) -> None:
         "maps": args.maps,
         "backflow": args.backflow,
         "backflow_steps": args.backflow_steps if args.backflow else 0,
+        "width": args.width,
         "moving": args.moving,
+        "starts": " ".join(args.starts),
         "charges": " ".join(map(str, args.charges)),
         "determinants": args.determinants if args.charges else 1,
         "string": args.string,
@@ -333,7 +354,8 @@ def run(args) -> None:
         + "_backflow" * args.backflow
     )
     kind += f"_n{args.backflow_steps}" * (args.backflow and args.backflow_steps != 450)
-    kind += "_moving" * args.moving
+    kind += f"_h{args.width}" * (args.backflow and args.width != 16)
+    kind += "_moving" * args.moving + "".join(f"_{s}" for s in args.starts)
     kind += f"_charges{'-'.join(map(str, args.charges))}" * bool(args.charges)
     kind += "_string" * args.string
     kind += f"_d{args.determinants}" * (bool(args.charges) and args.determinants != 4)
@@ -355,7 +377,9 @@ def collect(args) -> None:
     )
     published = {key(r): r for r in ex.read_rows(HERE / "published.csv")}
     # The largest space comes last and has the lowest energy.
-    exact = {key(r): r for name in ("exact_charges", "exact", "exact_general") for r in ex.read_rows(HERE / f"{name}.csv")}
+    exact = {
+        key(r): r for name in ("exact_charges", "exact", "exact_general") for r in ex.read_rows(HERE / f"{name}.csv")
+    }
     compared = ("energy", "fermions", "electric_of_links", "magnetic", "cos")
     names = [
         "colors",
@@ -367,7 +391,9 @@ def collect(args) -> None:
         "maps",
         "backflow",
         "backflow_steps",
+        "width",
         "moving",
+        "starts",
         "charges",
         "determinants",
         "string",
@@ -388,7 +414,15 @@ def collect(args) -> None:
     ]
     absent = {"fermion_electric": 1.0, "backflow": False, "backflow_steps": 0, "colors": 2, "baryons": 0}
     absent |= {"charges": "", "determinants": 1, "string": False}
-    absent |= {"moving": False, "refresh": 0, "smaller": 0, "large_steps": 0, "single": False}
+    absent |= {
+        "width": 16,
+        "moving": False,
+        "starts": "",
+        "refresh": 0,
+        "smaller": 0,
+        "large_steps": 0,
+        "single": False,
+    }
     rows = [absent | json.loads(p.read_text()) for p in sorted(args.data.glob("*.json"))]
     table = []
     for r in sorted(
@@ -405,6 +439,7 @@ def collect(args) -> None:
             r["mass"],
             r["charges"],
             r["string"],
+            r["starts"],
             r["seed"],
         ),
     ):
@@ -447,7 +482,17 @@ if __name__ == "__main__":
     r.add_argument(
         "--moving", action="store_true", help="with --backflow, let the added baryons start at any even site"
     )
-    r.add_argument("--charges", type=int, nargs="+", default=[], help="with --backflow, sites of static charges of SU(2)")
+    r.add_argument(
+        "--starts",
+        nargs="+",
+        choices=("shifted", "pairs"),
+        default=[],
+        help="with --backflow, add determinants with all filled sites shifted by one site, or with the fermions of one "
+        "odd site moved to an empty even site",
+    )
+    r.add_argument(
+        "--charges", type=int, nargs="+", default=[], help="with --backflow, sites of static charges of SU(2)"
+    )
     r.add_argument("--string", action="store_true", help="with --charges, start from an unbroken string")
     r.add_argument("--determinants", type=int, default=4, help="with --charges, the number of determinants")
     r.add_argument("--smaller", type=int, default=0, help="with --backflow, optimize first on a lattice of this size")
@@ -477,5 +522,7 @@ if __name__ == "__main__":
         parser.error("--string needs --charges")
     if args.call is run and args.moving and (not args.backflow or not args.baryons or args.smaller):
         parser.error("--moving needs --backflow and --baryons, and does not work with --smaller")
+    if args.call is run and args.starts and (not args.backflow or args.smaller or args.charges):
+        parser.error("--starts needs --backflow, and does not work with --smaller or --charges")
     with jax.enable_x64():
         args.call(args)

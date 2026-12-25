@@ -26,7 +26,9 @@ $$
 $$
 
 All determinants share the columns of the fixed sites. After their elimination every term is a determinant of the size
-of the moving columns.
+of the moving columns. With `starts` the sets of all full sites are given one by one. An example is a set and the same
+set moved by one site: with staggered fermions of small mass, filled even sites and filled odd sites are two vacua of
+nearly the same energy, and a small lattice tunnels between them.
 
 With `charges` there are static charges in the fundamental representation at given sites. A static charge is a fermion
 that cannot leave its site, so it is one more row of the determinant,
@@ -97,14 +99,17 @@ def _distinct(starts: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
 class GaugeBackflow:
     """Backflow for the determinants of `matter`, from `layers` convolutions with `width` channels.
 
-    `state(traced)` continues a state of `matter` and, without `moving`, starts equal to it. A configuration is a dictionary with the
-    fields `links` and `on`; the occupations are ordered by species, then sites, then colors, as in
+    `state(traced)` continues a state of `matter` and, without the options below, starts equal to it. A configuration is
+    a dictionary with the fields `links` and `on`; the occupations are ordered by species, then sites, then colors, as in
     `KogutSusskind.sampled`.
 
     `moving` are sites of the only species in `matter.occupied`. The state is then a superposition over all sets of
     `len(moving)` sites, taken from `moving` and the empty sites, with one free amplitude per set in `params["moving"]`,
     real and imaginary parts. The wavefunction is linear in them.
     The number of sets is a binomial coefficient, so this is meant for a few added baryons.
+
+    `starts` gives the sets of all full sites directly, instead of `moving`. The sites that are in every set are fixed,
+    and the amplitudes of the sets are again in `params["moving"]`.
 
     `charges` are the sites of static charges of SU(2), an even number, and consecutive entries form a pair. The
     configuration then has the field `charge`, occupations of two colors per charge, one of them full.
@@ -117,6 +122,7 @@ class GaugeBackflow:
     links: str = "link"
     on: str = "fermion"
     moving: tuple[int, ...] = ()
+    starts: tuple[tuple[int, ...], ...] = ()
     charges: tuple[int, ...] = ()
     determinants: int = 4
     """Number of determinants with `charges`."""
@@ -126,23 +132,41 @@ class GaugeBackflow:
         check_network("GaugeBackflow", self.matter.lattice, self.kernel)
         if self.moving and (len(self.matter.occupied) != 1 or not set(self.moving) <= set(self.matter.occupied[0])):
             raise ValueError("`moving` needs a single species and sites that it occupies.")
-        if self.moving and self.matter.lattice.group.colors == 1:
-            raise ValueError("`moving` needs SU(N): for U(1) the full sites fix the static charges.")
-        if self.charges and (
+        if self.starts and (
             self.moving
+            or len(self.matter.occupied) != 1
+            or len({frozenset(A) for A in self.starts}) != len(self.starts)
+            or any(len(A) != len(set(A)) or len(A) != len(self.matter.occupied[0]) for A in self.starts)
+            or not set().union(*self.starts) <= set(range(self.matter.lattice.n_sites))
+        ):
+            raise ValueError(
+                "`starts` needs a single species, no `moving`, and different sets of as many sites as are full."
+            )
+        if self._superposed and self.matter.lattice.group.colors == 1:
+            raise ValueError("`moving` and `starts` need SU(N): for U(1) the full sites fix the static charges.")
+        if self.charges and (
+            self._superposed
             or len(self.matter.occupied) != 1
             or len(self.charges) % 2
             or self.matter.lattice.group.colors != 2
         ):
-            raise ValueError("`charges` needs SU(2), a single species, no `moving` sites, and pairs of charges.")
+            raise ValueError("`charges` needs SU(2), a single species, no `moving` or `starts`, and pairs of charges.")
         if len(set(self.charges)) != len(self.charges) or not set(self.charges) <= set(
             range(self.matter.lattice.n_sites)
         ):
             raise ValueError("`charges` needs different sites of the lattice.")
 
+    @property
+    def _superposed(self) -> bool:
+        return bool(self.moving or self.starts)
+
     @cached_property
-    def _starts(self) -> tuple[list[int], list[int], list[tuple[int, ...]]]:
+    def _sets(self) -> tuple[list[int], list[int], list[tuple[int, ...]]]:
         """The fixed sites, the sites where the moving fermions can start, and all sets of the latter."""
+        if self.starts:
+            fixed = sorted(set.intersection(*map(set, self.starts)))
+            free = sorted(set().union(*self.starts) - set(fixed))
+            return fixed, free, [tuple(free.index(x) for x in sorted(set(A) - set(fixed))) for A in self.starts]
         fixed = [x for x in self.matter.occupied[0] if x not in self.moving]
         free = [x for x in range(self.matter.lattice.n_sites) if x not in fixed]
         return fixed, free, list(combinations(range(len(free)), len(self.moving)))
@@ -203,7 +227,7 @@ class GaugeBackflow:
             return covariant_orbitals(columns.T[:, None] + corrections[..., None], hop, start, shared)
 
         value = matter.log_loops(params["control"], theta)
-        if self.moving:
+        if self._superposed:
             return value + self._log_moving(params, theta, links, n, row)
         if self.charges:
             return value + self._log_charged(params, links, c, row)
@@ -224,14 +248,14 @@ class GaugeBackflow:
         This factor is gauge invariant and does not depend on $\varphi$, so that the state is linear in $\varphi$.
         """
         lattice, colors = self.matter.lattice, self.matter.lattice.group.colors
-        fixed, free, sets = self._starts
+        fixed, free, sets = self._sets
         weights = params["moving"][0] + 1j * params["moving"][1]
         columns = color_columns(sets, colors)
         g = params["target"]["g"][:1]
         start = np.eye(lattice.n_sites * colors)[:, color_columns(fixed + free, colors)]
         size = colors * len(fixed)
 
-        occupied = bits_to_indices(n, size + colors * len(self.moving))
+        occupied = bits_to_indices(n, colors * len(self.matter.occupied[0]))
         W = row(0, g, [start])[occupied]
         value = _log_superposition(W[:, :size], W[:, size:], weights, columns)
 
@@ -307,7 +331,7 @@ class GaugeBackflow:
     def state(self, traced: GaugeState, key: Array | None = None, string: bool = False) -> Amplitude:
         """The state `traced` of `matter` with sampled fermions and a network that is still zero.
 
-        With `moving` the first amplitudes have random phases, and the state is not equal to `traced`.
+        With `moving` or `starts` the first amplitudes have random phases, and the state is not equal to `traced`.
 
         With `charges` the state starts near a broken string, where fermions screen the charges, or with `string` near
         the vacuum times an unbroken string. The minimization did not find an unbroken string from the first start, and a
@@ -318,9 +342,9 @@ class GaugeBackflow:
         key = jax.random.key(0) if key is None else key
         network = self.init(key)
         params = {"control": traced.control.params, "target": traced.params, "network": network}
-        if self.moving:
+        if self._superposed:
             # Random phases, since a symmetric start would stay in its symmetry sector.
-            phase = 2 * jnp.pi * jax.random.uniform(jax.random.fold_in(key, 100), len(self._starts[2]))
+            phase = 2 * jnp.pi * jax.random.uniform(jax.random.fold_in(key, 100), len(self._sets[2]))
             params["moving"] = jnp.array([jnp.cos(phase), jnp.sin(phase)])
         if self.charges:
             # Near the polynomial of the vacuum. Equal rows for a charge and a fermion on its site would exclude each other.
