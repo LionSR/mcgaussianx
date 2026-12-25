@@ -208,24 +208,24 @@ All of ours are lower, at $g^2=4$ and 20 by no more than about two of their stan
 
 ## Added fermions
 
-`--baryons` adds baryons to half filling, each with one fermion of every color on one site. For SU(2) the weight of the traced fermions stays positive, so this case is only a test. Without `--moving` the baryons start at fixed sites. With it the state is a superposition of one determinant for every choice of even sites. The energy is quadratic in the amplitudes, so the best ones for the starting orbitals come from a generalized eigenvalue problem with sampled matrices. The minimization then changes them together with the orbitals.
+`--baryons` adds baryons to half filling, each with one fermion of every color on one site. For SU(2) the weight of the traced fermions stays positive, so this case is only a test. Without `--moving` the baryons start at fixed sites. With it the state is a superposition of one determinant for every choice of even sites. The energy is a ratio of two quadratic forms in the amplitudes, so the best ones for given orbitals come from a generalized eigenvalue problem with sampled matrices. It gives the amplitudes at the start of each of the three stages of the minimization, which then changes them together with the orbitals. The sampled matrices are noisy: solving once more after the last stage raised the energy of single runs by up to 0.004 per site, so this is not done.
 
 Energies per site for SU(2), two seeds for the moving pairs:
 
 | lattice | pairs | $g^2$ | fixed sites | moving | exact |
 |---|---|---|---|---|---|
-| 2×2 | 1 | 2 | 1.1531(8), 1.1531(4) | 1.1332(2), 1.1327(2) | 1.1327 |
-| 2×2 | 1 | 2.828 | 0.8069(3), 0.8070(3) | 0.7827(1), 0.7830(1) | 0.7829 |
+| 2×2 | 1 | 2 | 1.1531(8), 1.1531(4) | 1.1332(2), 1.1326(2) | 1.1327 |
+| 2×2 | 1 | 2.828 | 0.8069(3), 0.8070(3) | 0.7828(2), 0.7830(1) | 0.7829 |
 | 2×2 | 1 | 6.325 | 0.2178(3), 0.2172(6) | 0.2003(2), 0.2006(2) | 0.2005 |
-| 4×4 | 1 | 2 | 0.8542(3) | 0.8431(1), 0.8432(1) | |
-| 4×4 | 1 | 2.828 | 0.5141(3) | 0.5044(1), 0.5041(1) | |
-| 4×4 | 1 | 6.325 | −0.0530(3) | −0.0578(1), −0.0584(1) | |
-| 4×4 | 2 | 2 | 0.9659(3) | 0.9439(1), 0.9435(1) | |
-| 4×4 | 2 | 2.828 | 0.6197(3) | 0.6014(1), 0.6013(1) | |
-| 4×4 | 2 | 6.325 | 0.0417(5) | 0.0336(1), 0.0313(1) | |
+| 4×4 | 1 | 2 | 0.8542(3) | 0.8431(1), 0.8435(1) | |
+| 4×4 | 1 | 2.828 | 0.5141(3) | 0.5047(1), 0.5040(1) | |
+| 4×4 | 1 | 6.325 | −0.0530(3) | −0.0580(1), −0.0582(1) | |
+| 4×4 | 2 | 2 | 0.9659(3) | 0.9435(1), 0.9434(1) | |
+| 4×4 | 2 | 2.828 | 0.6197(3) | 0.6018(1), 0.6012(1) | |
+| 4×4 | 2 | 6.325 | 0.0417(5) | 0.0317(1), 0.0321(1) | |
 
 - **A pair must be able to move.** On 2×2 the superposition removes the error of 0.017 to 0.024 per site. At $g^2=6.325$ the fixed pair has the mean energy of the two lowest exact levels, 0.2005 and 0.2359. On 4×4 the energies fall by 0.005 to 0.022.
-- With two pairs at $g^2=6.325$ the seeds differ by 0.0023, so that state is not converged.
+- On 4×4 the two seeds differ by up to 0.0007, several statistical errors. The minimization is converged only to this accuracy.
 - The number of determinants is the number of ways to choose the sites, 28 for two baryons on 4×4. This limits the method to few baryons. The rows with four pairs in `data/results.csv` have fixed sites.
 
 ## SU(3)
@@ -247,24 +247,25 @@ Energies per site on 2×2 with the constant $\lambda$. In the exact ones the sum
 
 At $g^2=4$ and 8 a change of the limit from 6 to 8 moves them by at most 0.00002. At $g^2=2$ they still fall by 0.0019 at half filling and by 0.0012 with one baryon. The two lowest levels with one baryon are degenerate on 2×2, so a baryon that starts at a fixed site costs no energy there. `exact_general.csv` has all values, also those of SU(2) with an added pair.
 
-With `--moving`, one baryon has 1.2828(4) and 1.2824(4) at $g^2=2$, 0.4228(4) and 0.4220(5) at 4, and 0.0069(4) and 0.0075(3) at 8, the same as with a fixed site.
+With `--moving`, one baryon has 1.2820(4) and 1.2824(4) at $g^2=2$, 0.4230(10) and 0.4211(13) at 4, and 0.0079(2) and 0.0077(3) at 8, the same as with a fixed site within the errors.
 
 On 4×4 there is no exact value. Energies per site with maps and backflow, two seeds except for the fixed sites:
 
 | $g^2$ | baryons | fixed sites | moving |
 |---|---|---|---|
 | 2 | 0 | 0.6808(1), 0.6808(1) | |
-| 2 | 1 | 0.8298(3) | 0.8305(1), 0.8307(1) |
-| 2 | 2 | 0.9835(3) | 0.9827(1), 0.9805(1) |
+| 2 | 1 | 0.8298(3) | 0.8308(1), 0.8304(1) |
+| 2 | 2 | 0.9835(3) | 0.9824(1), 0.9825(1) |
 | 4 | 0 | −0.1265(1), −0.1269(1) | |
-| 4 | 1 | 0.0101(3) | 0.0105(2), 0.0103(1) |
-| 4 | 2 | 0.1478(4) | 0.1531(3), 0.1490(2) |
+| 4 | 1 | 0.0101(3) | 0.0107(1), 0.0106(1) |
+| 4 | 2 | 0.1478(4) | 0.1483(1), 0.1482(1) |
 | 8 | 0 | −0.4792(1), −0.4794(1) | |
-| 8 | 1 | −0.3575(2) | −0.3577(1), −0.3576(1) |
-| 8 | 2 | −0.2360(3) | −0.2359(1), −0.2359(1) |
+| 8 | 1 | −0.3575(2) | −0.3576(1), −0.3577(1) |
+| 8 | 2 | −0.2360(3) | −0.2358(1), −0.2359(1) |
 
-- **For SU(3) the superposition does not help at these couplings.** One baryon has the same energy within 0.001. For two baryons at $g^2=4$ both seeds are above the fixed sites, by up to 0.005, although the larger family contains that state. The minimization has not converged there.
-- **There is no result about the force between baryons.** With the means of the seeds, the total energy $E_2-2E_1+E_0$ is 0.02, 0.06 and 0.00 at $g^2=2$, 4 and 8. The two seeds of $E_2$ alone differ by 0.03 and 0.07 at the first two.
+- **For SU(3) the superposition changes little at these couplings.** One baryon has the same energy within 0.001, and so have two at $g^2=4$ and 8. At $g^2=2$ two baryons gain 0.001, three statistical errors. The fixed sites are not exactly a special case of the superposition: the norms of the determinants differ by a function of the links.
+- **Agreement of the seeds does not prove convergence.** At $g^2=2$ with two baryons an earlier run of the same state, with one more solve for the amplitudes at the end, reached 0.9805(1), which is 0.002 lower than both seeds in the table.
+- **There is no result about the force between baryons.** With the means of the seeds, the total energy $E_2-2E_1+E_0$ is 0.03, 0.01 and 0.00 at $g^2=2$, 4 and 8. The lower energy of the earlier run alone would change the first number to 0.00.
 
 ## Commands
 
@@ -276,7 +277,7 @@ python su2_matter.py run --g2 2.828427 --L 4 --maps --backflow    # about 17 min
 python su2_matter.py run --g2 2 --L 8 --maps --backflow --single --smaller 4 --chunk 32    # 50 minutes
 python su2_matter.py run --g2 0.7 --L 4 --maps --backflow --single --refresh 10
 python su2_matter.py run --colors 3 --baryons 1 --g2 4 --L 4 --maps --backflow --single --chunk 32    # 35 minutes
-python su2_matter.py run --colors 3 --baryons 2 --moving --g2 4 --L 4 --maps --backflow --single --chunk 32 --draws 64    # 100 minutes
+python su2_matter.py run --colors 3 --baryons 2 --moving --g2 4 --L 4 --maps --backflow --single --chunk 32 --draws 64    # 85 minutes
 python su2_matter.py collect data
 python phase_diagram.py flux --g2 0.2 --lam -0.05 --start 1 --L 6 --maps --chunk 64    # 10 minutes
 python plot.py figure.pdf
