@@ -140,6 +140,21 @@ def test_moving_fermions_at_a_zero_of_the_wavefunction():
     assert state.log_psi(state.params, {"link": links, "fermion": far}).real == -jnp.inf
 
 
+def test_static_charges_where_one_determinant_vanishes():
+    """Without hops, a determinant that starts at the first charge has a row of zeros if the second charge needs its start."""
+    lattice = GaugeLattice((2, 2), group=SU2())
+    traced = GaugeMatter(lattice, ((1, 2),), degree=0).state()
+    state = GaugeBackflow(traced.matter, width=4, charges=(0, 1), determinants=2).state(traced)
+    c = {
+        "link": lattice.random(jax.random.key(3)),
+        "fermion": jnp.array([1, 0, 1, 0, 1, 1, 0, 0]),
+        "charge": jnp.array([0, 1, 0, 1]),
+    }
+    value, slopes = jax.value_and_grad(lambda p: state.log_psi(p, c).real)(state.params)
+    assert jnp.isfinite(value)
+    assert all(jnp.all(jnp.isfinite(v)) for v in jax.tree.leaves(slopes))
+
+
 def gaussian(width, x):
     return -width * jnp.sum(x**2)
 

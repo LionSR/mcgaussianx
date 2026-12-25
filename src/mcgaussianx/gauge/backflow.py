@@ -129,10 +129,15 @@ class GaugeBackflow:
         if self.moving and self.matter.lattice.group.colors == 1:
             raise ValueError("`moving` needs SU(N): for U(1) the full sites fix the static charges.")
         if self.charges and (
-            self.moving or len(self.matter.occupied) != 1 or len(self.charges) % 2 or self.matter.lattice.group.colors != 2
+            self.moving
+            or len(self.matter.occupied) != 1
+            or len(self.charges) % 2
+            or self.matter.lattice.group.colors != 2
         ):
             raise ValueError("`charges` needs SU(2), a single species, no `moving` sites, and pairs of charges.")
-        if len(set(self.charges)) != len(self.charges) or not set(self.charges) <= set(range(self.matter.lattice.n_sites)):
+        if len(set(self.charges)) != len(self.charges) or not set(self.charges) <= set(
+            range(self.matter.lattice.n_sites)
+        ):
             raise ValueError("`charges` needs different sites of the lattice.")
 
     @cached_property
@@ -270,16 +275,23 @@ class GaugeBackflow:
             F += plain(light, heavy, signs)
         W, F = (jnp.moveaxis(v.reshape(len(v), count, -1), 1, 0) for v in (W, F))
         bits = jnp.concatenate((c[self.on], c[self.charge]))
-        logs = jax.vmap(lambda w: log_slater(w, bits))(W)
+        W = W[:, bits_to_indices(bits, W.shape[-1])]
+        # The largest determinant becomes one. A logarithm of each would have no derivative where one of them vanishes.
+        scale = jax.lax.stop_gradient(jnp.max(jnp.linalg.slogdet(W)[1])) / W.shape[-1]
+        scale = jnp.where(jnp.isfinite(scale), scale, 0)
         weights = params["weights"][0] + 1j * params["weights"][1]
         norms = jnp.linalg.slogdet(F.conj().mT @ F)[1]
         norm = jax.nn.logsumexp(norms) - jnp.log(count)
-        return jax.nn.logsumexp(logs, b=weights) - norm / 2
+        return jnp.log(weights @ det_smooth(W * jnp.exp(-scale))) + W.shape[-1] * scale - norm / 2
 
     def _string(self, g: Array) -> Array:
         """Coefficients of the vacuum times the shortest strings between the charges of each pair, for one determinant."""
         lattice = self.matter.lattice
-        a, b = np.array(np.unravel_index(self.charges, lattice.shape)).reshape(len(lattice.shape), -1, 2).transpose(2, 0, 1)
+        a, b = (
+            np.array(np.unravel_index(self.charges, lattice.shape))
+            .reshape(len(lattice.shape), -1, 2)
+            .transpose(2, 0, 1)
+        )
         steps = np.abs(a - b)
         if lattice.periodic:
             steps = np.minimum(steps, np.array(lattice.shape)[:, None] - steps)
