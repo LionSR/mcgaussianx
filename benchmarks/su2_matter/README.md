@@ -228,6 +228,50 @@ Energies per site for SU(2), two seeds for the moving pairs:
 - On 4×4 the two seeds differ by up to 0.0007, several statistical errors. The minimization is converged only to this accuracy.
 - The number of determinants is the number of ways to choose the sites, 28 for two baryons on 4×4. This limits the method to few baryons. The rows with four pairs in `data/results.csv` have fixed sites.
 
+## Static charges and the breaking of a string
+
+`--charges a b` puts two static charges of spin 1/2 on the sites `a` and `b`, for SU(2) at half filling. A static charge is a fermion that cannot leave its site, so it adds rows to the determinants. The state is a superposition of four determinants (`--determinants`). $V$ is the energy with charges minus the energy without them, for the whole lattice.
+
+At strong coupling a string costs $3g^2/8$ per link. It breaks when two fermions can screen the charges for less, which costs $2m$ if the charges are on different sublattices.
+
+### Exact results on 2×2
+
+`exact_charges.csv` has the energies for $g^2=2$, 4 and 8, ten masses from 0 to 4, and charges on neighbouring and on opposite corners. At $g^2=2$ the largest allowed flux still has a weight of up to 0.02, so these rows are not converged. For opposite corners:
+
+| $g^2$ | $m$ | $V$ | added fermions and holes | change of the magnetic energy |
+|---|---|---|---|---|
+| 4 | 0.5 | 1.749 | 1.65 | −0.087 |
+| 4 | 1 | 2.314 | 0.64 | −0.213 |
+| 4 | 2 | 2.585 | 0.11 | −0.251 |
+| 8 | 0.5 | 2.235 | 3.19 | 0.000 |
+| 8 | 1.5 | 5.004 | 1.75 | −0.049 |
+| 8 | 4 | 5.788 | 0.03 | −0.125 |
+
+The string forms smoothly as the mass grows. There is no jump between these masses.
+
+### 4×4, $g^2=4$, charges at distance 3
+
+The minimization has two starts: near a broken string, and with `--string` near the vacuum times the sum of all shortest strings. $V$ for two seeds, with statistical errors:
+
+| $m$ | from a broken string | from an unbroken string |
+|---|---|---|
+| 0.5 | 1.626(3), 1.629(3) | |
+| 1.5 | 3.390(1), 3.388(1) | 3.411(2), 3.861(6) |
+| 1.75 | 3.856(1), 3.856(1) | 4.064(2), 4.124(3) |
+| 2 | 4.328(1), 4.327(1) | 4.140(2), 4.143(3) |
+| 2.5 | | 4.153(2), 4.156(3) |
+
+- **The two energies cross at $m\approx1.90$**, from a straight line between 1.75 and 2 for the broken string and the energy at $m=2$ for the other. Strong coupling alone would give $3\cdot3g^2/16=2.25$.
+- **The states differ clearly.** The broken string has 1.6 to 1.9 added fermions and holes, and its magnetic energy is that of the vacuum within 0.02(2). At $m\ge2$ the unbroken string has at most 0.05 of them and lowers the magnetic energy by 0.33(2).
+- At $m=1.5$ and 1.75 the runs from an unbroken string turn partly or fully into the broken one, so their energies there are not those of a string.
+- **Both starts are needed.** At $m=2.5$ a run from a broken string with eight determinants stayed at 5.28, above the bound $9g^2/8=4.5$ that a string on top of the vacuum gives. Determinants of both kinds in one state gave 4.37 there, because the wrong ones did not disappear.
+
+### Accuracy
+
+On 2×2 with opposite corners, the error of the energy per site at $g^2=4$ is 0.005 with four determinants at $m=0.5$, 0.003 at $m=1.5$ and 0.002 to 0.003 at $m=4$. At $g^2=8$ and $m=0.5$ it is 0.019 with the default settings and 0.002 with eight determinants and four times the steps.
+
+On 4×4 there is no reference. The two kinds of states can mix near the crossing, which separate minimizations do not show, and the error of each energy shifts the crossing. There is one coupling, one distance and one lattice size, so this is not yet a statement about the limit of large lattices.
+
 ## SU(3)
 
 With `--colors 3` the links are SU(3) matrices and every site holds up to three fermions. The center of SU(3) has no element −1, so the staggered signs stay in the hopping.
@@ -278,10 +322,12 @@ python su2_matter.py run --g2 2 --L 8 --maps --backflow --single --smaller 4 --c
 python su2_matter.py run --g2 0.7 --L 4 --maps --backflow --single --refresh 10
 python su2_matter.py run --colors 3 --baryons 1 --g2 4 --L 4 --maps --backflow --single --chunk 32    # 35 minutes
 python su2_matter.py run --colors 3 --baryons 2 --moving --g2 4 --L 4 --maps --backflow --single --chunk 32 --draws 64    # 85 minutes
+python su2_matter.py run --g2 4 --mass 2 --L 4 --charges 0 9 --string --maps --backflow --single --chunk 32 --draws 64    # 55 minutes
 python su2_matter.py collect data
 python phase_diagram.py flux --g2 0.2 --lam -0.05 --start 1 --L 6 --maps --chunk 64    # 10 minutes
 python plot.py figure.pdf
 python exact.py --largest 2 --g2 2.828427          # j <= 1, seconds on a CPU
+python exact.py --largest 4 --flux 10 --mass 2 --g2 4 --charges 0 3    # 4 minutes
 python exact.py --colors 3 --largest 2 --flux 6 --g2 4 --fermions 9    # SU(3) with one baryon added
 python exact.py --largest 5 --flux 16 --g2 2       # 40 minutes and 123 GB with an earlier version that stored the whole matrix
 ```

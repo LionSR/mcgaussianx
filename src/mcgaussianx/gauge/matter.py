@@ -33,12 +33,13 @@ def chebyshev(hop: Callable, start: Array, length: int, pick: Callable) -> Array
     return jax.lax.scan(step, (hop(start) / BOUND, start), length=length)[1]
 
 
-def covariant_orbitals(coefficients: Array, hop: Callable, start: Array) -> Array:
+def covariant_orbitals(coefficients: Array, hop: Callable, start: Array, columns=slice(None)) -> Array:
     r"""Columns of $\sum_nc_nT_n(h/b)D$, not normalized, with the arguments of `chebyshev`.
 
     Every $c_n$ is a number, or an array that broadcasts to $D$ and multiplies it entry by entry.
+    With `columns`, $D$ is `start[:, columns]`, and $h$ acts on every column of `start` only once.
     """
-    total = coefficients[0] * start
+    total = coefficients[0] * start[:, columns]
     if len(coefficients) == 1:
         return total
 
@@ -46,10 +47,10 @@ def covariant_orbitals(coefficients: Array, hop: Callable, start: Array) -> Arra
     def step(carry, c):
         before, now, total = carry
         new = 2 / BOUND * hop(now) - before
-        return (now, new, total + c * new), None
+        return (now, new, total + c * new[:, columns]), None
 
     first = hop(start) / BOUND
-    return jax.lax.scan(step, (start, first, total + coefficients[1] * first), coefficients[2:])[0][2]
+    return jax.lax.scan(step, (start, first, total + coefficients[1] * first[:, columns]), coefficients[2:])[0][2]
 
 
 def color_columns(sites, colors: int) -> np.ndarray:

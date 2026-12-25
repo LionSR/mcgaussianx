@@ -121,16 +121,24 @@ def sample_fermions(args, lattice, H, traced, links, start=None):
     Returns the state, the sampler, configurations to start from, the energies per site and the observables.
     """
     moving = tuple(x for x in traced.matter.occupied[0] if lattice.signs[x] > 0) if args.moving else ()
-    joint = GaugeBackflow(traced.matter, width=args.width, moving=moving).state(traced, jax.random.key(args.seed))
+    charges = {"charges": tuple(args.charges), "determinants": args.determinants}
+    ansatz = GaugeBackflow(traced.matter, width=args.width, moving=moving, **charges)
+    joint = ansatz.state(traced, jax.random.key(args.seed), string=args.string)
     if start is not None:
         joint = copy.replace(joint, params=start)
     colors = lattice.group.colors
     terms, modes = H.sampled(), colors * lattice.n_sites
     hops = mc.Block(mc.exchange(lattice.exchanges()), "fermion", repeat=2 * modes)
     local, center = link_moves(lattice)
-    sampler = mc.Metropolis([mc.Block(local, "link", repeat=2 * lattice.n_links), mc.Block(center, "link"), hops])
+    blocks = [mc.Block(local, "link", repeat=2 * lattice.n_links), mc.Block(center, "link"), hops]
+    if args.charges:
+        colors_of_charges = mc.exchange([(2 * k, 2 * k + 1) for k in range(len(args.charges))])
+        blocks.append(mc.Block(colors_of_charges, "charge", repeat=len(args.charges)))
+    sampler = mc.Metropolis(blocks)
     full = np.repeat(np.isin(np.arange(lattice.n_sites), traced.matter.occupied[0]), colors).astype(int)
     first = {"link": links, "fermion": jnp.tile(jnp.asarray(full), (len(links), 1))}
+    if args.charges:
+        first["charge"] = jnp.tile(jnp.array([1, 0, 0, 1]), (len(links), len(args.charges) // 2))
     chains = sampler.warmup(joint, sampler.init(jax.random.key(args.seed), joint, first), args.warmup)
     history, key = [], jax.random.key(args.seed + 1)
     if args.moving:
@@ -174,6 +182,7 @@ def sample_fermions(args, lattice, H, traced, links, start=None):
             "energy": total.real / lattice.n_sites,
             "imaginary": total.imag / lattice.n_sites,
             "cos": jnp.mean(lattice.plaquette_traces(c["link"]).real),
+            "onsite": args.mass * jnp.repeat(lattice.signs, colors) @ c["fermion"] / lattice.n_sites,
         }
 
     return joint, sampler, first, history, observe
@@ -294,6 +303,9 @@ def run(args) -> None:
         "backflow": args.backflow,
         "backflow_steps": args.backflow_steps if args.backflow else 0,
         "moving": args.moving,
+        "charges": " ".join(map(str, args.charges)),
+        "determinants": args.determinants if args.charges else 1,
+        "string": args.string,
         "refresh": args.refresh,
         "smaller": args.smaller,
         "large_steps": args.large_steps if args.smaller else 0,
@@ -322,6 +334,9 @@ def run(args) -> None:
     )
     kind += f"_n{args.backflow_steps}" * (args.backflow and args.backflow_steps != 450)
     kind += "_moving" * args.moving
+    kind += f"_charges{'-'.join(map(str, args.charges))}" * bool(args.charges)
+    kind += "_string" * args.string
+    kind += f"_d{args.determinants}" * (bool(args.charges) and args.determinants != 4)
     kind += f"_r{args.refresh}" * bool(args.refresh)
     kind += f"_from{args.smaller}" * bool(args.smaller) + f"_w{args.fermion_electric:g}" * (args.fermion_electric != 1)
     name = f"L{args.L}_g{args.g2:.4g}_t{args.t:g}_m{args.mass:g}{kind}_s{args.seed}.json"
@@ -335,11 +350,12 @@ def collect(args) -> None:
         int(r["L"]),
         int(r.get("colors", 2)),
         int(r.get("baryons", 0)),
+        r.get("charges", ""),
         *(f"{float(r[k]):.4g}" for k in ("g2", "t", "mass")),
     )
     published = {key(r): r for r in ex.read_rows(HERE / "published.csv")}
     # The largest space comes last and has the lowest energy.
-    exact = {key(r): r for name in ("exact", "exact_general") for r in ex.read_rows(HERE / f"{name}.csv")}
+    exact = {key(r): r for name in ("exact_charges", "exact", "exact_general") for r in ex.read_rows(HERE / f"{name}.csv")}
     compared = ("energy", "fermions", "electric_of_links", "magnetic", "cos")
     names = [
         "colors",
@@ -352,6 +368,9 @@ def collect(args) -> None:
         "backflow",
         "backflow_steps",
         "moving",
+        "charges",
+        "determinants",
+        "string",
         "refresh",
         "smaller",
         "large_steps",
@@ -368,6 +387,7 @@ def collect(args) -> None:
         "electric",
     ]
     absent = {"fermion_electric": 1.0, "backflow": False, "backflow_steps": 0, "colors": 2, "baryons": 0}
+    absent |= {"charges": "", "determinants": 1, "string": False}
     absent |= {"moving": False, "refresh": 0, "smaller": 0, "large_steps": 0, "single": False}
     rows = [absent | json.loads(p.read_text()) for p in sorted(args.data.glob("*.json"))]
     table = []
@@ -383,6 +403,8 @@ def collect(args) -> None:
             -r["g2"],
             -r["t"],
             r["mass"],
+            r["charges"],
+            r["string"],
             r["seed"],
         ),
     ):
@@ -425,6 +447,9 @@ if __name__ == "__main__":
     r.add_argument(
         "--moving", action="store_true", help="with --backflow, let the added baryons start at any even site"
     )
+    r.add_argument("--charges", type=int, nargs="+", default=[], help="with --backflow, sites of static charges of SU(2)")
+    r.add_argument("--string", action="store_true", help="with --charges, start from an unbroken string")
+    r.add_argument("--determinants", type=int, default=4, help="with --charges, the number of determinants")
     r.add_argument("--smaller", type=int, default=0, help="with --backflow, optimize first on a lattice of this size")
     r.add_argument("--large-steps", type=int, default=150, help="with --smaller, steps on the lattice of size L")
     r.add_argument("--single", action="store_true", help="minimize the backflow in single precision")
@@ -446,6 +471,10 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.call is run and (args.smaller or args.refresh) and not args.backflow:
         parser.error("--smaller and --refresh need --backflow")
+    if args.call is run and args.charges and not args.backflow:
+        parser.error("--charges needs --backflow")
+    if args.call is run and args.string and not args.charges:
+        parser.error("--string needs --charges")
     if args.call is run and args.moving and (not args.backflow or not args.baryons or args.smaller):
         parser.error("--moving needs --backflow and --baryons, and does not work with --smaller")
     with jax.enable_x64():

@@ -7,6 +7,9 @@ the dimensions for every link. The size of a representation is 2j for SU(2) and 
 
     python exact.py --g2 1.154701 --largest 2
     python exact.py --colors 3 --g2 4 --largest 1
+    python exact.py --g2 4 --largest 4 --charges 0 3
+
+With `--charges` two static charges of spin 1/2 are at the given sites, for SU(2). Their colors are part of the site.
 """
 
 import argparse
@@ -115,19 +118,25 @@ def create(colors):
 class Site:
     """Invariant tensors, and the matrices of invariant operators between them."""
 
-    def __init__(self, irreps, colors, most):
+    def __init__(self, irreps, colors, most, charged=False):
         self.irreps, self.colors, self.tensors, self.label = irreps, colors, {}, []
         self.creation, number = create(colors)
         raise_fermions = np.einsum("kij,klj->kil", self.creation[:-1], self.creation[1:])
         occupied = np.einsum("aij,aij->ai", self.creation, self.creation)
         weigh_fermions = occupied[:-1] - occupied[1:]
-        full = 2**colors
+        if charged:  # the matter of the site is the product of the fermions and the colors of the static charge
+            charge = irreps.labels.index((1,) + (0,) * (colors - 1))
+            one, states = np.eye(colors), np.eye(2**colors)
+            raise_fermions = np.kron(raise_fermions, one) + np.kron(states, irreps.raising[charge])
+            weigh_fermions = np.repeat(weigh_fermions, colors, 1) + np.tile(irreps.weights[charge], 2**colors)
+            self.creation, number = np.kron(self.creation, one), np.repeat(number, colors)
+        full = len(number)
         for js in itertools.product(range(len(irreps.labels)), repeat=4):
             if sum(irreps.size[list(js)]) > most:
                 continue
             flow = irreps.boxes[js[2]] + irreps.boxes[js[3]] - irreps.boxes[js[0]] - irreps.boxes[js[1]]
             for n in range(colors + 1):
-                if (flow + n) % colors:
+                if (flow + n + charged) % colors:
                     continue
                 keep = np.flatnonzero(n == number)
                 # The outgoing half-links carry the conjugate representation.
@@ -212,32 +221,40 @@ def grouped(entries, size):
 
 
 class Torus:
-    def __init__(self, colors, largest, most, filling):
+    def __init__(self, colors, largest, most, filling, charges=()):
         self.irreps, self.colors = Representations(colors, largest), colors
-        self.site = site = Site(self.irreps, colors, most)
+        charged = [x in charges for x in range(4)]
+        kinds = {c: Site(self.irreps, colors, most, c) for c in set(charged)}
+        self.sites = [kinds[c] for c in charged]
         D = len(self.irreps.labels)
-        label = site.label
-        self.size = len(label)
+        self.size = max(len(site.label) for site in kinds.values())
         # Join the sites one after the other on the links that they share.
         states = np.zeros((1, 0), int)
         for x in range(4):
             shared = [(h, y, HALF[y].index(l)) for h, l in enumerate(HALF[x]) for y in range(x) if l in HALF[y]]
-            key = sum((label[states[:, y], k] * D**i for i, (_, y, k) in enumerate(shared)), np.zeros(len(states), int))
-            mine = sum((label[:, h] * D**i for i, (h, _, _) in enumerate(shared)), np.zeros(self.size, int))
+            label = self.sites[x].label
+            key = np.zeros(len(states), int)
+            for i, (_, y, k) in enumerate(shared):
+                key += self.sites[y].label[states[:, y], k] * D**i
+            mine = sum((label[:, h] * D**i for i, (h, _, _) in enumerate(shared)), np.zeros(len(label), int))
             order = np.argsort(mine, kind="stable")
             low, high = np.searchsorted(mine[order], key), np.searchsorted(mine[order], key, "right")
             repeat = high - low
             index = np.repeat(np.arange(len(states)), repeat)
             offset = np.arange(len(index)) - np.repeat(np.cumsum(repeat) - repeat, repeat)
             states = np.column_stack((states[index], order[low[index] + offset]))
-            states = states[label[states, 4].sum(1) <= filling]
+            states = states[self.numbers(states).sum(1) <= filling]
             # The total flux of the links that are already there, read at the first of their sites.
             ends = [(y, HALF[y].index(l)) for l in range(8) if (y := min(LINKS[l])) <= x]
-            states = states[sum(self.irreps.size[label[states[:, y], h]] for y, h in ends) <= most]
-        states = states[label[states, 4].sum(1) == filling]
+            states = states[sum(self.irreps.size[self.sites[y].label[states[:, y], h]] for y, h in ends) <= most]
+        states = states[self.numbers(states).sum(1) == filling]
         code = self.encode(states)
         order = np.argsort(code)
         self.states, self.code = states[order], code[order]
+
+    def numbers(self, s):
+        """Number of fermions on every site that the states `s` describe."""
+        return np.stack([self.sites[x].label[s[:, x], 4] for x in range(s.shape[1])], 1)
 
     def encode(self, s):
         return ((s[:, 0] * self.size + s[:, 1]) * self.size + s[:, 2]) * self.size + s[:, 3]
@@ -245,14 +262,14 @@ class Torus:
     def representation(self, s, l):
         """Number of the representation of link `l`."""
         x = LINKS[l][0]
-        return self.site.label[s[:, x], HALF[x].index(l)]
+        return self.sites[x].label[s[:, x], HALF[x].index(l)]
 
     def product(self, factors, power, chunk):
         """Matrix of a product of site operators.
 
         `power` maps every link that the product changes to 1 for U and -1 for its conjugate.
         """
-        factors, d = [(x, grouped(f, self.size)) for x, f in factors], self.irreps.dimension
+        factors, d = [(x, grouped(f, len(self.sites[x].label))) for x, f in factors], self.irreps.dimension
         rows, columns, values = [], [], []
         for start in range(0, len(self.states), chunk):
             source = np.arange(start, min(start + chunk, len(self.states)))
@@ -272,8 +289,8 @@ class Torus:
                     a, b = LINKS[l]
                     if x in (a, b) and a in done and b in done:
                         keep &= (
-                            self.site.label[s[:, a], HALF[a].index(l)]
-                            == self.site.label[s[:, b], 2 + HALF[b][2:].index(l)]
+                            self.sites[a].label[s[:, a], HALF[a].index(l)]
+                            == self.sites[b].label[s[:, b], 2 + HALF[b][2:].index(l)]
                         )
                 s, v, source = s[keep], v[keep], source[keep]
             for l, p in power.items():
@@ -290,15 +307,15 @@ class Torus:
 
     def terms(self, chunk=20000):
         """Electric energy, plaquettes, hopping and staggered number, each summed over the lattice."""
-        s, site = self.states, self.site
-        n = site.label[s, 4]
+        s, sites = self.states, self.sites
+        n = self.numbers(s)
         electric = sum(self.irreps.casimir[self.representation(s, l)] for l in range(8))
         mass = n @ np.array([1, -1, -1, 1])
         hopping = 0
         for l, (x, y) in enumerate(LINKS):
             # Jordan-Wigner sign: sites between the two, and the order of the site operators.
             hx, hy = HALF[x].index(l), 2 + HALF[y][2:].index(l)
-            A = self.product([(y, site.hop(hy, False)), (x, site.hop(hx, True))], {l: 1}, chunk)
+            A = self.product([(y, sites[y].hop(hy, False)), (x, sites[x].hop(hx, True))], {l: 1}, chunk)
             low, high = min(x, y), max(x, y)
             sign = (-1.0) ** n[:, low:high].sum(1)  # of the source state, the column
             if x > y:  # psi_y acts first and removes one fermion below x
@@ -313,10 +330,10 @@ class Torus:
             right, up = TO[0][x], TO[1][x]
             far = TO[1][right]
             corners = [
-                (x, site.corner(0, False, 1, True)),
-                (right, site.corner(2, False, 1, False)),
-                (far, site.corner(3, False, 2, True)),
-                (up, site.corner(3, True, 0, True)),
+                (x, sites[x].corner(0, False, 1, True)),
+                (right, sites[right].corner(2, False, 1, False)),
+                (far, sites[far].corner(3, False, 2, True)),
+                (up, sites[up].corner(3, True, 0, True)),
             ]
             # The conjugate of U has the transposed matrix, so its weight is the inverse ratio.
             flux = flux + self.product(corners, {x: 1, 4 + right: 1, up: -1, 4 + x: -1}, chunk)
@@ -345,14 +362,20 @@ def main():
     p.add_argument("--largest", type=int, default=2, help="largest representation of a link: 2j, or p + q")
     p.add_argument("--flux", type=int, default=10**6, help="largest sum of the sizes over all links")
     p.add_argument("--fermions", type=int, help="their number, half filling if it is not given")
+    p.add_argument("--charges", type=int, nargs=2, default=(), help="sites of two static charges, for SU(2)")
     p.add_argument("--count", action="store_true", help="only print the number of states")
     p.add_argument("--t", type=float, default=1.0)
     p.add_argument("--mass", type=float, default=0.5)
     a = p.parse_args()
+    if a.charges and a.colors != 2:
+        p.error("static charges are written for SU(2), where a charge is its own conjugate")
+    if a.charges and (len(set(a.charges)) != 2 or not set(a.charges) <= set(range(4))):
+        p.error("--charges needs two different sites from 0 to 3")
     clock = time.time()
-    torus = Torus(a.colors, a.largest, a.flux, 2 * a.colors if a.fermions is None else a.fermions)
+    torus = Torus(a.colors, a.largest, a.flux, 2 * a.colors if a.fermions is None else a.fermions, a.charges)
     print(
-        f"SU({a.colors}) largest {a.largest} flux {a.flux}: {torus.size} tensors, {len(torus.states)} states, {time.time() - clock:.0f} s",
+        f"SU({a.colors}) largest {a.largest} flux {a.flux}: {torus.size} tensors at a site, "
+        f"{len(torus.states)} states, {time.time() - clock:.0f} s",
         flush=True,
     )
     if a.count:
