@@ -158,7 +158,7 @@ class Site:
                 level = np.flatnonzero(np.all(abs(z) < 1e-9, axis=0))
                 rows = [row[row.count_nonzero(axis=1) > 0] for row in (e[:, level].tocsr() for e in raising)]
                 rows = np.concatenate([row.toarray() for row in rows])
-                kernel = null_space(rows) if len(rows) else np.eye(len(level))
+                kernel = null_space(rows, lapack_driver="gesvd") if len(rows) else np.eye(len(level))
                 if kernel.shape[1]:
                     v = np.zeros((size, kernel.shape[1]))
                     v[level] = kernel

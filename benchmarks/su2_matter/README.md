@@ -311,6 +311,41 @@ On 4×4 there is no exact value. Energies per site with maps and backflow, two s
 - **Agreement of the seeds does not prove convergence.** At $g^2=2$ with two baryons an earlier run of the same state, with one more solve for the amplitudes at the end, reached 0.9805(1), which is 0.002 lower than both seeds in the table.
 - **There is no result about the force between baryons.** With the means of the seeds, the total energy $E_2-2E_1+E_0$ is 0.03, 0.01 and 0.00 at $g^2=2$, 4 and 8. The lower energy of the earlier run alone would change the first number to 0.00.
 
+### Small mass
+
+At $m=0.1$ an added baryon changes the vacuum more than at $m=0.5$. The exact energies on 2×2 for $g^2$ from 2 to 20 and $m$ from 0 to 2 are smooth, without a crossing of levels. The energy that one baryon adds, minus its mass $3m$, is 1.15 at $g^2=2$ and $m=0.1$ and 0.51 at $m=2$, with a sum of $p+q$ of at most 6.
+
+**One determinant is less accurate here.** Energies per site on 2×2 at $m=0.1$, two seeds. The exact ones have a sum of $p+q$ of at most 8. From 6 to 8 they fall by 0.0042 at $g^2=2$ without a baryon, so that value is not converged, and the variational energies below it are no contradiction:
+
+| $g^2$ | baryons | one start | `--starts shifted` | `--starts pairs` | both | exact |
+|---|---|---|---|---|---|---|
+| 2 | 0 | 1.0907(3), 1.0914(4) | 1.0849(3), 1.0843(3) | 1.0818(1), 1.0816(1) | 1.0809(1), 1.0811(1) | 1.0819 |
+| 4 | 0 | 0.3824(3), 0.3824(4) | 0.3806(5), 0.3820(4) | 0.3778(1), 0.3777(1) | 0.3774(1), 0.3774(1) | 0.3773 |
+| 2 | 1 | 1.4520(3), 1.4513(3) | 1.4472(1), 1.4475(1) | | | 1.4478 |
+| 4 | 1 | 0.6662(3), 0.6662(3) | 0.6622(2), 0.6620(1) | | | 0.6614 |
+
+The runs with a baryon have `--moving`. `--starts shifted` adds the determinants with all full sites moved by one site, which start from the other of the two vacua of the staggered fermions. `--starts pairs` adds those with one full site exchanged for an empty one. With one baryon on 2×2, `shifted` already gives all sets of three full sites.
+
+- **The network is not the limit.** Four times the channels (`--width 64`) or four times the steps change the energies of one determinant by at most 0.0015, and never close the gap of 0.005 to 0.009.
+- **One determinant has too few hadrons that move as a whole.** `sectors.py` compares it with the state of `--starts pairs` for every set of fermion numbers. The weight of the set where three fermions left one odd site for the same even site is 0.003 instead of 0.013 at $g^2=4$, and 0.010 instead of 0.019 at $g^2=2$. The best factor for every set would raise the overlap of the two states only from 0.992 to 0.996 and from 0.973 to 0.980, so the dependence on the links inside the sets is also wrong. A possible reason, not tested, is that fermions that move along the same link share its electric flux, while the orbitals of a determinant choose their paths independently. On 2×2 two links join every pair of neighbors, so this lattice may exaggerate the error.
+
+Energies per site on 4×4 at $m=0.1$:
+
+| $g^2$ | baryons | one set, or `--moving` | with `shifted` | with `pairs` |
+|---|---|---|---|---|
+| 2 | 0 | 1.1184(1), 1.1181(1) | 1.1180(1), 1.1200(7) | 1.1158(1), 1.1157(1) |
+| 2 | 1 | 1.2043(1), 1.2051(1) | 1.2055(7), 1.2049(2) | |
+| 2 | 2 | 1.2926(1), 1.2955(1) | | |
+| 2 | 4 | 1.4846(2), 1.4833(2) | | |
+| 4 | 0 | 0.3893(1), 0.3893(1) | 0.3893(1), 0.3901(1) | failed |
+| 4 | 1 | 0.4607(2), 0.4606(2) | failed | |
+| 4 | 2 | 0.5327(3), 0.5310(2) | | |
+| 4 | 4 | 0.6795(2), 0.6784(2) | | |
+
+- **These energies do not show whether baryons attract or repel.** The total $E_2-2E_1+E_0$ is 0.03 at $g^2=2$ and −0.01 at $g^2=4$, from the lower seed of each. At $g^2=2$ the determinants of `pairs` lower the energy of the vacuum alone by 0.04 in total and its variance from 0.22 to 0.05. The energies with four baryons are higher than those of independent pairs, by 0.26 and 0.09, but nothing shows that the error is the same at every density.
+- **More determinants are no solution for larger lattices.** One moved baryon among many sites is a small part of a state where they move everywhere. The state needs hadrons that move independently of each other.
+- **Failed runs.** With `pairs` at $g^2=4$ both seeds were at 0.388 during the minimization, and the energy rose in its last stage. The final chains give 0.398(2) with an R-hat of 1.8, and 0.531. With `shifted` and one baryon at $g^2=4$ both seeds ended at 0.677 and 0.673, 0.21 above the other runs, with the fermions of the wrong vacuum. All of them are in `data/results.csv`.
+
 ## Commands
 
 ```sh
@@ -322,6 +357,8 @@ python su2_matter.py run --g2 2 --L 8 --maps --backflow --single --smaller 4 --c
 python su2_matter.py run --g2 0.7 --L 4 --maps --backflow --single --refresh 10
 python su2_matter.py run --colors 3 --baryons 1 --g2 4 --L 4 --maps --backflow --single --chunk 32    # 35 minutes
 python su2_matter.py run --colors 3 --baryons 2 --moving --g2 4 --L 4 --maps --backflow --single --chunk 32 --draws 64    # 85 minutes
+python su2_matter.py run --colors 3 --starts pairs --g2 4 --mass 0.1 --L 2 --maps --backflow --single --draws 64    # 8 minutes
+python sectors.py --g2 4    # 10 minutes
 python su2_matter.py run --g2 4 --mass 2 --L 4 --charges 0 9 --string --maps --backflow --single --chunk 32 --draws 64    # 55 minutes
 python su2_matter.py collect data
 python phase_diagram.py flux --g2 0.2 --lam -0.05 --start 1 --L 6 --maps --chunk 64    # 10 minutes
