@@ -87,6 +87,9 @@ def main():
         rows.append([f"{k[:2]}|{k[2:]}", weight, np.mean(name_single == k), inside / weight, int(np.sum(name == k))])
     rows.sort(key=lambda r: -r[1])
     print(f"overlap {overlap(ratio):.4f}, with the best factor for every set {best:.4f}")
+    modulus = abs(ratio)
+    print(f"with the phases of the second state {overlap(modulus):.4f}, with its moduli {overlap(ratio / modulus):.4f}")
+    print(f"samples with a ratio below 0.3 of the median: {np.mean(modulus < 0.3 * np.median(modulus)):.4f}")
     rows = [[f"{v:.4f}" if isinstance(v, float) else v for v in r] for r in rows]
     columns = ["odd|even", "weight", "weight_single", "overlap", "samples"]
     ex.write_rows(Path(__file__).parent / f"sectors_g2_{args.g2:g}.csv", rows, columns)
