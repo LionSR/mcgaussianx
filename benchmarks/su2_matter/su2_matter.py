@@ -18,6 +18,7 @@ import time
 from dataclasses import dataclass
 from functools import cache
 from itertools import combinations
+from math import comb
 from pathlib import Path
 from typing import ClassVar
 
@@ -68,8 +69,8 @@ class ScaledElectric(KogutSusskind):
 
 
 @jax.jit
-def single_determinants(state, terms, x):
-    """Ratio of every determinant of a state with `starts` to the state itself, and this ratio times its local energy."""
+def single_determinants(state, terms, x, solved):
+    """Ratio of the determinants `solved` of a state with `starts` to the state itself, and this ratio times its local energy."""
     count = state.params["moving"].shape[1]
 
     def log_psi(state):
@@ -83,31 +84,37 @@ def single_determinants(state, terms, x):
         ratio = jnp.exp(log_psi(part) - sampled)
         return ratio, ratio * local_value(terms, part, x)
 
-    return jax.lax.map(one, jnp.arange(count))
+    return jax.lax.map(one, solved)
 
 
-def lowest_superposition(args, state, terms, sampler, x, key, draws=4):
-    """The state with the best amplitudes in `params["moving"]`, and chains for it that start at `x`.
+def lowest_superposition(args, state, terms, sampler, x, key, solved, draws=4):
+    """The state with the best amplitudes of its first `solved` determinants, and chains for it that start at `x`.
+
+    The other amplitudes are zero, and the minimization finds them. The matrices of hundreds of determinants need more
+    samples: solving again between the stages of the minimization gave states with a much higher energy.
 
     The wavefunction is linear in the amplitudes. The matrices of the overlaps and of H between the determinants are
     means over samples of a superposition with amplitudes of equal modulus. Samples of the optimized state can miss
     configurations where another determinant is large, and then give levels that are much too low.
     """
     count = state.params["moving"].shape[1]
+    used = jnp.arange(count) < solved
     phase = 2 * jnp.pi * jax.random.uniform(key, count)
-    state = copy.replace(state, params=state.params | {"moving": jnp.array([jnp.cos(phase), jnp.sin(phase)])})
+    state = copy.replace(state, params=state.params | {"moving": used * jnp.array([jnp.cos(phase), jnp.sin(phase)])})
     chains = sampler.init(jax.random.fold_in(key, 0), state, x)
 
     parts, samples = [], draws * args.chains
+    chunk = max(args.chunk // 4, 1)  # the local energies are in double precision here
     for _ in range(draws):
         chains = sampler.warmup(state, chains, args.warmup // draws)
-        for i in range(0, args.chains, args.chunk):
-            x = jax.tree.map(lambda v, i=i: v[i : i + args.chunk], chains.x)
-            parts.append(single_determinants(state, terms, x))
+        for i in range(0, args.chains, chunk):
+            x = jax.tree.map(lambda v, i=i: v[i : i + chunk], chains.x)
+            parts.append(single_determinants(state, terms, x, jnp.arange(solved)))
     ratio, energy = (np.concatenate(v, axis=1).astype(complex) for v in zip(*parts, strict=True))
     S, H = ratio.conj() @ ratio.T / samples, ratio.conj() @ energy.T / samples
     values, vectors = scipy.linalg.eig(H, S)
-    best = vectors[:, np.argmin(values.real)]
+    best = np.zeros(count, complex)
+    best[:solved] = vectors[:, np.argmin(values.real)]
     best *= np.sqrt(count) / np.linalg.norm(best)
     print(f"superposition {np.sort(values.real)[:3]}", flush=True)
     moving = jnp.asarray(np.stack([best.real, best.imag]), state.params["moving"].dtype)
@@ -161,7 +168,8 @@ def sample_fermions(args, lattice, H, traced, links, start=None):
     chains = sampler.warmup(joint, sampler.init(jax.random.key(args.seed), joint, first), args.warmup)
     history, key = [], jax.random.key(args.seed + 1)
     if starts:
-        joint, chains = lowest_superposition(args, joint, terms, sampler, chains.x, jax.random.fold_in(key, 0))
+        solved = comb(args.L**2 // 2, args.baryons) if args.moving else 1
+        joint, chains = lowest_superposition(args, joint, terms, sampler, chains.x, jax.random.fold_in(key, 0), solved)
     steps = (args.backflow_steps if start is None else args.large_steps) // 3
     block = args.refresh or max(steps, 1)
     sgd = cache(optax.sgd)  # `mc.minimize` compiles again for a new optimizer
@@ -189,9 +197,6 @@ def sample_fermions(args, lattice, H, traced, links, start=None):
                 single=args.single,
             )
             values.append(np.asarray(h.value) / lattice.n_sites)
-        if starts and len(history) < len(stages) - 1:  # not after the last stage: the sampled matrices are noisy
-            again = jax.random.fold_in(key, 1 + len(history))
-            joint, chains = lowest_superposition(args, joint, terms, sampler, chains.x, again)
         history.append(np.concatenate(values))
         print(f"backflow {history[-1][-10:].mean():.5f}", flush=True)
 
