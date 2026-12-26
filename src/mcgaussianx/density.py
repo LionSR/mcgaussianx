@@ -4,7 +4,6 @@ from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
-import numpy as np
 from jax import Array
 
 from .statistics import Estimate
@@ -27,13 +26,13 @@ def purity(log_density: Callable[[Array], Array], x: Array, *, chunk: int = 4096
     pairs of about the purity itself, so the number of pairs needed grows exponentially with the size of the system
     at fixed temperature.
 
-    The error comes from the spread between the chains. It therefore includes the autocorrelation within a chain,
-    but it needs many chains. `ess` is the number of pairs that contribute, $(\sum g)^2/\sum g^2$ for terms $g$;
-    neither number is reliable if it is small.
+    The error comes from the spread between the chains and between their pairs. It therefore includes the
+    autocorrelation within a chain, but it needs many chains. `ess` is the number of pairs that contribute,
+    $(\sum g)^2/\sum g^2$ for terms $g$; neither number is reliable if it is small.
     """
     chains, draws = x.shape[:2]
-    if chains < 3:
-        raise ValueError("The error needs at least three independent chains.")
+    if chains < 4:
+        raise ValueError("The error needs at least four independent chains.")
     first, second = jnp.triu_indices(chains, 1)
 
     @jax.jit
@@ -47,12 +46,17 @@ def purity(log_density: Callable[[Array], Array], x: Array, *, chunk: int = 4096
             i, j = pair
             return jnp.exp(2 * log_abs(x[i], x[j]) - diagonal[i] - diagonal[j])
 
-        g = jax.lax.map(term, (first, second), batch_size=chunk)
-        return jnp.zeros(chains).at[first].add(g).at[second].add(g), jnp.sum(g**2)
+        return jax.lax.map(term, (first, second), batch_size=chunk)
 
-    per_chain, squares = (np.asarray(v) for v in zip(*(one_draw(x[:, d]) for d in range(draws)), strict=True))
-    means = per_chain.sum(0) / (draws * (chains - 1))
-    # Every chain enters the terms twice, as x and as y.
-    error = 2 * means.std(ddof=1) / np.sqrt(chains)
-    total = per_chain.sum() / 2
-    return Estimate(float(means.mean()), float(error), float(total**2 / squares.sum()))
+    pairs, squares = 0.0, 0.0
+    for d in range(draws):
+        g = one_draw(x[:, d])
+        pairs, squares = pairs + g / draws, squares + jnp.sum(g**2)
+    mean = jnp.mean(pairs)
+    # Pairs that share a chain are correlated: pair (i, j) is mean + a_i + a_j + e_ij, with independent a and e.
+    per_chain = jnp.zeros(chains).at[first].add(pairs).at[second].add(pairs) / (chains - 1)
+    a = (chains - 1) / (chains - 2) * (per_chain - mean)
+    var_e = jnp.sum((pairs - mean - a[first] - a[second]) ** 2) / (chains * (chains - 3) / 2)
+    var_a = jnp.maximum(jnp.var(a, ddof=1) - var_e / (chains - 2), 0.0)
+    error = jnp.sqrt(4 * var_a / chains + 2 * var_e / (chains * (chains - 1)))
+    return Estimate(float(mean), float(error), float((draws * jnp.sum(pairs)) ** 2 / squares))
