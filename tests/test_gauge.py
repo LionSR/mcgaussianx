@@ -2,6 +2,7 @@
 
 import dataclasses
 import itertools
+from functools import partial
 
 import jax
 import jax.numpy as jnp
@@ -28,7 +29,7 @@ from mcgaussianx.gauge import (
     structure_factor,
     twist,
 )
-from mcgaussianx.gauge.matter import covariant_orbitals, log_det, orbitals_from_sites
+from mcgaussianx.gauge.matter import covariant_orbitals, orbitals_from_sites, solve_and_det
 
 
 @pytest.fixture(autouse=True)
@@ -355,7 +356,7 @@ def test_the_center_of_su3():
 
 
 def test_orbitals_and_determinant_with_fewer_operations():
-    """The orbitals by sublattices are those of all sites, and `log_det` has the first two derivatives of the logarithm."""
+    """The orbitals by sublattices are those of all sites, and `solve_and_det` has the first two derivatives."""
     lattice = GaugeLattice((2, 4), group=SU2(), staggered=True)
     key = jax.random.key(3)
     hop = lattice.hop(lattice.random(key))
@@ -370,12 +371,17 @@ def test_orbitals_and_determinant_with_fewer_operations():
                 orbitals_from_sites(c, hop, lattice, modes, complex, columns), expected, atol=1e-12
             )
 
-    A, B = jax.random.normal(key, (2, 6, 4))
+    A, B, C, D = jax.random.normal(key, (4, 5, 5))
 
-    def along(f):
-        return lambda t: f((A + t * B).T @ (A + t * B))
+    def combined(solve, t):
+        M = A + t * B + 1j * (C + t * D)
+        solved, phase, log = solve(M, M[:, :2] * jnp.cos(t))
+        return (jnp.sum(solved**3) * phase * jnp.exp(log)).real
 
-    new, exact = along(log_det), along(lambda G: jnp.linalg.slogdet(G)[1])
+    def direct(M, right):
+        return jnp.linalg.solve(M, right), *jnp.linalg.slogdet(M)
+
+    new, exact = partial(combined, solve_and_det), partial(combined, direct)
     for _ in range(3):
         np.testing.assert_allclose(new(0.3), exact(0.3), rtol=1e-10)
         new, exact = jax.grad(new), jax.grad(exact)
