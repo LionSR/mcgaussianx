@@ -93,15 +93,35 @@ def orbitals_from_sites(
     return both[np.argsort(rows.ravel())[:, None], np.argsort(np.concatenate(order))]
 
 
-def log_det(gram: Array) -> Array:
-    r"""$\ln\det G$ of a positive matrix, with exact first and second derivatives but no higher ones.
+def solve_and_det(matrix: Array, right: Array) -> tuple[Array, Array, Array]:
+    r"""$M^{-1}R$, the phase of $\det M$ and $\ln|\det M|$ from one factorization, with first and second derivatives only.
 
-    With $E=G-G_0$ it is $\ln\det G_0+\mathrm{tr}G_0^{-1}E-\frac12\mathrm{tr}(G_0^{-1}E)^2$ at $G_0=G$. The second
-    derivatives then need one product of matrices per direction instead of the solution of linear equations.
+    With $M=M_0+E$ and $Y=M_0^{-1}E$, these are $(1-Y+Y^2)M_0^{-1}R$ and the two parts of
+    $\ln\det M_0+\mathrm{tr}Y-\frac12\mathrm{tr}Y^2$, at $M_0=M$. Third derivatives are wrong. The second derivatives
+    need products of matrices, and no solution of linear equations per direction. For a singular $M$ the phase is zero and
+    the others are finite and have no meaning.
     """
-    fixed = jax.lax.stop_gradient(gram)
-    B = jnp.linalg.inv(fixed) @ (gram - fixed)
-    return jnp.linalg.slogdet(fixed)[1] + jnp.trace(B).real - jnp.sum(B * B.T).real / 2
+    fixed = jax.lax.stop_gradient(matrix)
+    factors, pivots = jax.scipy.linalg.lu_factor(fixed)
+    singular = jnp.any(jnp.diagonal(factors) == 0)
+    factors = jnp.where(singular, jnp.eye(len(fixed), dtype=fixed.dtype), factors)
+    diagonal = jnp.diagonal(factors)
+    swaps = jnp.sum(pivots != jnp.arange(len(pivots)))
+    inverse = jax.scipy.linalg.lu_solve((factors, pivots), jnp.eye(len(fixed), dtype=fixed.dtype))
+    Y = inverse @ (matrix - fixed)
+    solved = inverse @ right
+    change = Y @ solved
+    log = jnp.trace(Y) - jnp.sum(Y * Y.T) / 2
+    phase = jnp.prod(diagonal / jnp.abs(diagonal)) * jnp.where(singular, 0, 1 - 2 * (swaps % 2))
+    if jnp.iscomplexobj(matrix):
+        phase = phase * jnp.exp(1j * log.imag)
+    return solved - change + Y @ change, phase, jnp.sum(jnp.log(jnp.abs(diagonal))) + log.real
+
+
+def log_det(gram: Array) -> Array:
+    r"""$\ln\det G$ of a positive matrix, with first and second derivatives only, see `solve_and_det`."""
+    _, phase, log = solve_and_det(gram, gram[:, :0])
+    return jnp.where(phase == 0, jnp.nan, log)
 
 
 def color_columns(sites, colors: int) -> np.ndarray:

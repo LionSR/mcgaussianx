@@ -57,13 +57,22 @@ def flip(values: tuple[float, float] = (-1, 1)) -> Move:
 def exchange(pairs: Array) -> Move:
     """Swap the entries of one random pair along the last axis, which conserves their sum.
 
-    Rows along the other axes, such as two spin species, are swapped together.
+    Rows along the other axes, such as two spin species, are swapped together. Only pairs that differ in some row are
+    proposed, and the correction is the logarithm of the ratio of their numbers before and after.
     """
-    pairs = jnp.asarray(pairs)
+    pairs = np.asarray(pairs)
+
+    def different(x):
+        return jnp.any((x[..., pairs[:, 0]] != x[..., pairs[:, 1]]).reshape(-1, len(pairs)), axis=0)
 
     def propose(key, x, scale, log_density):
-        i, j = pairs[jax.random.randint(key, (), 0, len(pairs))]
-        return x.at[..., i].set(x[..., j]).at[..., j].set(x[..., i]), 0.0
+        before = different(x)
+        count = jnp.sum(before)
+        # If no pair differs, this is some pair, and the swap changes nothing.
+        chosen = jnp.argmax(jnp.cumsum(before) > jax.random.randint(key, (), 0, jnp.maximum(count, 1)))
+        i, j = jnp.asarray(pairs)[chosen]
+        new = x.at[..., i].set(x[..., j]).at[..., j].set(x[..., i])
+        return new, jnp.log(jnp.maximum(count, 1) / jnp.maximum(jnp.sum(different(new)), 1))
 
     return Move(propose)
 

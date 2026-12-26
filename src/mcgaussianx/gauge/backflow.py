@@ -64,7 +64,7 @@ from gaussianx.vqs.occupations import log_slater
 from jax import Array
 
 from .maps import check_network, convolve, real_parts
-from .matter import BOUND, GaugeMatter, GaugeState, color_columns, log_det, orbitals_from_sites
+from .matter import BOUND, GaugeMatter, GaugeState, color_columns, log_det, orbitals_from_sites, solve_and_det
 
 __all__ = ["GaugeBackflow"]
 
@@ -87,36 +87,45 @@ class _Exchanges(NamedTuple):
     """Sign from the order of the columns."""
 
 
+def _scale(A: Array) -> Array:
+    """Largest modulus in `A` as a constant, or one if `A` is zero or empty."""
+    scale = jax.lax.stop_gradient(jnp.max(jnp.abs(A), initial=0))
+    return jnp.where(scale > 0, scale, 1)
+
+
+def _small_det(M: Array) -> Array:
+    """Determinants of matrices `(..., n, n)`, with derivatives that hold at any rank."""
+    if M.shape[-1] != 3:
+        return det_smooth(M)
+    a, b, c = (M[..., k] for k in range(3))
+    return jnp.sum(a * jnp.cross(b, c), axis=-1)  # no factorization of many small matrices
+
+
 def _log_superposition(core: Array, others: Array, weights: Array, exchanges: list[_Exchanges]) -> Array:
     r"""$\ln\sum_A\varphi_A\det W_A$, where the columns of $W_A$ are those of `core` and `others` in the set $A$.
 
-    With $B$ the first rows of `core`, $B^{-1}W_A$ is the unit matrix apart from the columns that are not in the core.
-    Every determinant is therefore that of $B$ times one of the size of these columns.
+    With $B$ the columns of `core` and constant columns that make it square, $B^{-1}W_A$ is the unit matrix apart from
+    the columns that are not in the core. Every determinant is therefore that of $B$ times one of the size of these
+    columns, for any constant columns.
     """
-    size = core.shape[1]
-    # The first rows of `core` can be singular, so a unitary Q moves its weight there. The result is the same for every
-    # constant unitary Q, so the derivatives do not need those of Q.
-    Q = jnp.linalg.qr(jax.lax.stop_gradient(core), mode="complete")[0]
-    core, others = Q.conj().T @ core, Q.conj().T @ others
-    top, bottom = core[:size], core[size:]
-    # If the columns of the core are linearly dependent, the whole sum is set to zero, although other sets can contribute.
-    # This has measure zero, unless the polynomials are too short to connect the core to the occupied modes.
-    vanishes = jnp.linalg.slogdet(top)[0] == 0
-    top = jnp.where(vanishes, jnp.eye(size, dtype=top.dtype), top)
-    inside = jnp.linalg.solve(top, others[:size])
-    rest = others[size:] - bottom @ inside
+    size, constant = core.shape[1], len(core) - core.shape[1]
+    # With random columns B is invertible whenever the columns of the core are independent.
+    fill = np.random.default_rng(0).normal(size=(2, len(core), constant))
+    B = jnp.concatenate((core, _scale(core) * jnp.asarray(fill[0] + 1j * fill[1], core.dtype)), axis=1)
+    # If the columns of the core are linearly dependent, the phase and the whole sum are zero, although other sets can
+    # contribute. This has measure zero, unless the polynomials are too short to connect the core to the occupied modes.
+    solved, phase, log = solve_and_det(B, others)
+    inside, rest = solved[:size], solved[size:]
     # Determinants of small entries would underflow in single precision.
-    scale = jax.lax.stop_gradient(jnp.max(jnp.abs(rest), initial=0))
-    scale = jnp.where(scale > 0, scale, 1)
+    scale = _scale(rest)
     rest /= scale
     total = 0
     for e in exchanges:
         rows = inside[e.removed[:, :, None], e.added[:, None]]
         last = jnp.moveaxis(rest[:, e.added], 1, 0)
         # The derivatives of `jnp.linalg.det` are wrong for singular terms, next to which others can be large.
-        total += (weights[e.numbers] * e.signs) @ det_smooth(jnp.concatenate((rows, last), axis=1))
-    signs, logs = zip(*(jnp.linalg.slogdet(m) for m in (Q, top)), strict=True)
-    return jnp.log(jnp.where(vanishes, 0, signs[0] * signs[1] * total)) + sum(logs) + len(rest) * jnp.log(scale)
+        total += (weights[e.numbers] * e.signs) @ _small_det(jnp.concatenate((rows, last), axis=1))
+    return jnp.log(phase * total) + log + constant * jnp.log(scale)
 
 
 def _log_mean_minor(gram: Array, size: int, exchanges: list[_Exchanges]) -> Array:
@@ -126,7 +135,8 @@ def _log_mean_minor(gram: Array, size: int, exchanges: list[_Exchanges]) -> Arra
     $\det G_{AA}/\det G_{CC}$.
     """
     top, side = gram[:size, :size], gram[:size, size:]
-    solved = jnp.linalg.solve(top, jnp.concatenate((jnp.eye(size, dtype=top.dtype), side), axis=1))
+    solved, phase, log = solve_and_det(top, jnp.concatenate((jnp.eye(size, dtype=top.dtype), side), axis=1))
+    log = jnp.where(phase == 0, jnp.nan, log)  # the other results have no meaning then
     inverse, inside = solved[:, :size], solved[:, size:]
     exchanged = jnp.block([[inverse, -inside], [inside.conj().T, gram[size:, size:] - side.conj().T @ inside]])
     logs = []
@@ -134,7 +144,7 @@ def _log_mean_minor(gram: Array, size: int, exchanges: list[_Exchanges]) -> Arra
         modes = np.concatenate((e.removed, size + e.added), axis=1)
         logs.append(jnp.linalg.slogdet(exchanged[modes[:, :, None], modes[:, None]])[1])
     logs = jnp.concatenate(logs)
-    return jnp.linalg.slogdet(top)[1] + jax.nn.logsumexp(logs) - jnp.log(len(logs))
+    return log + jax.nn.logsumexp(logs) - jnp.log(len(logs))
 
 
 def _distinct(starts: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
