@@ -86,8 +86,9 @@ class NeuralGaussianPEPO(Model):
     virtual modes. The matrix is positive for every choice of parameters, and it is not normalized.
 
     A contraction that needs more than `delay` delayed modes sets single entries to zero, which breaks the sum
-    and can break positivity. With the default `delay=1` this happens for structured tensors, for example if
-    they do not couple the two spins; use a larger delay for them.
+    and can break positivity. For trained tensors the default had no such zeros up to 10x10 sites. `delay=1` is
+    about three times faster and had none up to 8x8 sites, but at 10x10 sites it lost most entries with $x$ far
+    from $y$. It also fails for structured tensors, for example if they do not couple the two spins.
 
     The elimination divides by $1+k_s k_s'^*$ on every site, where $k_s$ and $k_s'$ pair the two auxiliary modes
     in $\psi(x,\cdot)$ and $\psi(y,\cdot)$. The result is NaN if this factor is exactly zero, which cannot happen at
@@ -105,7 +106,7 @@ class NeuralGaussianPEPO(Model):
 
     @classmethod
     def square(
-        cls, shape: tuple[int, int], n_virtual: int, network: Any, *, delay: int = 1, **options
+        cls, shape: tuple[int, int], n_virtual: int, network: Any, *, delay: int = 6, **options
     ) -> "NeuralGaussianPEPO":
         """Density matrix on a square lattice; `n_virtual` counts the modes per bond of the purified state."""
         double = NeuralGaussianPEPS.square(shape, 2 * n_virtual, network, n_physical=4, delay=delay, **options)

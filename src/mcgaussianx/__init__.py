@@ -1,4 +1,4 @@
-"""Monte Carlo for fermions, bosons, spins, gauge fields and mixtures of them.
+r"""Monte Carlo for fermions, bosons, spins, gauge fields and mixtures of them.
 
 - `Metropolis`, `Block`, `Independent`: chains and direct samples of configurations with named fields.
 - `flip`, `exchange`, `reflect`, `translate`, `shift`, `sphere`, `hamiltonian`, `independent`: moves of one field.
@@ -6,6 +6,7 @@
 - `sample_both`, `hopping`: states and operators for fermions that are sampled together with the other fields.
 - `minimize`, `natural_gradient`, `adaptive_natural_gradient`, `imaginary_time_step`: optimization of variational states.
 - `estimate`, `jackknife`: means with errors that account for autocorrelation.
+- `purity`: $\mathrm{tr}\,\rho^2$ of a density matrix from samples of its diagonal.
 - `mcgaussianx.gauge`: U(1) and SU(2) gauge theory with dynamical fermions in two dimensions.
 - `mcgaussianx.models`: wavefunctions built on Gaussian states, among them neural ones.
 - `mcgaussianx.netket`: samplers, operators and drivers for NetKet (optional).
@@ -13,6 +14,7 @@
 States, operators and Wick's theorem come from `gaussianx`.
 """
 
+from .density import purity
 from .fields import ClassicalField
 from .joint import hopping, sample_both
 from .lowrank import LocalSweep
@@ -41,6 +43,7 @@ __all__ = [
     "jackknife",
     "minimize",
     "natural_gradient",
+    "purity",
     "reflect",
     "sample_both",
     "shift",
