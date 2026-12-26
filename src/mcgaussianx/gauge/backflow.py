@@ -25,8 +25,8 @@ $$
 \det[W]_n\to\sum_A\varphi_A\det\big[W_{\mathrm{fixed}}\,|\,W_A\big]_n .
 $$
 
-All determinants share the columns of the fixed sites. After their elimination every term is a determinant of the size
-of the moving columns. With `starts` the sets of all full sites are given one by one. An example is a set and the same
+Most sets differ from a common core by a few sites. After one factorization of the core every term is a determinant of
+the size of the exchanged columns. With `starts` the sets of all full sites are given one by one. An example is a set and the same
 set moved by one site: with staggered fermions of small mass, filled even sites and filled odd sites are two vacua of
 nearly the same energy, and a small lattice tunnels between them.
 
@@ -47,10 +47,12 @@ plaquette cancel. The magnetic energy prefers their sum. The rows and starts of 
 polynomials, of $h'$ without these signs.
 """
 
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import combinations
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -67,26 +69,72 @@ from .matter import BOUND, GaugeMatter, GaugeState, color_columns, covariant_orb
 __all__ = ["GaugeBackflow"]
 
 
-def _log_superposition(fixed: Array, moving: Array, weights: Array, columns: np.ndarray) -> Array:
-    r"""$\ln\sum_A\varphi_A\det[$ `fixed` $|$ `moving` $_A]$, where row $A$ of `columns` selects columns of `moving`."""
-    size = fixed.shape[1]
-    # The first rows of `fixed` can be singular, so a unitary Q moves its weight there. The result is the same for every
+def _parity(order: list[int]) -> int:
+    """Sign of the permutation that sorts `order`."""
+    return (-1) ** sum(a > b for i, a in enumerate(order) for b in order[i + 1 :])
+
+
+class _Exchanges(NamedTuple):
+    """Sets of full sites that differ from a core by equally many sites."""
+
+    numbers: np.ndarray
+    """Which of the sets these are."""
+    removed: np.ndarray
+    """Modes of the core that are not in the set, one row per set."""
+    added: np.ndarray
+    """Modes of the other sites that are in the set, counted from the first of them."""
+    signs: np.ndarray
+    """Sign from the order of the columns."""
+
+
+def _log_superposition(core: Array, others: Array, weights: Array, exchanges: list[_Exchanges]) -> Array:
+    r"""$\ln\sum_A\varphi_A\det W_A$, where the columns of $W_A$ are those of `core` and `others` in the set $A$.
+
+    With $B$ the first rows of `core`, $B^{-1}W_A$ is the unit matrix apart from the columns that are not in the core.
+    Every determinant is therefore that of $B$ times one of the size of these columns.
+    """
+    size = core.shape[1]
+    # The first rows of `core` can be singular, so a unitary Q moves its weight there. The result is the same for every
     # constant unitary Q, so the derivatives do not need those of Q.
-    Q = jnp.linalg.qr(jax.lax.stop_gradient(fixed), mode="complete")[0]
-    fixed, moving = Q.conj().T @ fixed, Q.conj().T @ moving
-    top, bottom = fixed[:size], fixed[size:]
-    # Every determinant vanishes if the columns of `fixed` are linearly dependent.
+    Q = jnp.linalg.qr(jax.lax.stop_gradient(core), mode="complete")[0]
+    core, others = Q.conj().T @ core, Q.conj().T @ others
+    top, bottom = core[:size], core[size:]
+    # If the columns of the core are linearly dependent, the whole sum is set to zero, although other sets can contribute.
+    # This has measure zero, unless the polynomials are too short to connect the core to the occupied modes.
     vanishes = jnp.linalg.slogdet(top)[0] == 0
     top = jnp.where(vanishes, jnp.eye(size, dtype=top.dtype), top)
-    rest = moving[size:] - bottom @ jnp.linalg.solve(top, moving[:size])
+    inside = jnp.linalg.solve(top, others[:size])
+    rest = others[size:] - bottom @ inside
     # Determinants of small entries would underflow in single precision.
-    scale = jax.lax.stop_gradient(jnp.max(jnp.abs(rest)))
+    scale = jax.lax.stop_gradient(jnp.max(jnp.abs(rest), initial=0))
     scale = jnp.where(scale > 0, scale, 1)
-    # The derivatives of `jnp.linalg.det` are wrong for singular terms, next to which others can be large.
-    terms = det_smooth(jnp.moveaxis((rest / scale)[:, columns], 1, 0))
+    rest /= scale
+    total = 0
+    for e in exchanges:
+        rows = inside[e.removed[:, :, None], e.added[:, None]]
+        last = jnp.moveaxis(rest[:, e.added], 1, 0)
+        # The derivatives of `jnp.linalg.det` are wrong for singular terms, next to which others can be large.
+        total += (weights[e.numbers] * e.signs) @ det_smooth(jnp.concatenate((rows, last), axis=1))
     signs, logs = zip(*(jnp.linalg.slogdet(m) for m in (Q, top)), strict=True)
-    total = jnp.where(vanishes, 0, signs[0] * signs[1] * (weights @ terms))
-    return jnp.log(total) + sum(logs) + len(rest) * jnp.log(scale)
+    return jnp.log(jnp.where(vanishes, 0, signs[0] * signs[1] * total)) + sum(logs) + len(rest) * jnp.log(scale)
+
+
+def _log_mean_minor(gram: Array, size: int, exchanges: list[_Exchanges]) -> Array:
+    r"""Logarithm of the mean of $\det G_{AA}$ over the sets $A$. The first `size` modes of the positive matrix $G$ are the core.
+
+    Exchanging the roles of input and output for the core gives a matrix whose minors on the exchanged modes are
+    $\det G_{AA}/\det G_{CC}$.
+    """
+    top, side = gram[:size, :size], gram[:size, size:]
+    solved = jnp.linalg.solve(top, jnp.concatenate((jnp.eye(size, dtype=top.dtype), side), axis=1))
+    inverse, inside = solved[:, :size], solved[:, size:]
+    exchanged = jnp.block([[inverse, -inside], [inside.conj().T, gram[size:, size:] - side.conj().T @ inside]])
+    logs = []
+    for e in exchanges:
+        modes = np.concatenate((e.removed, size + e.added), axis=1)
+        logs.append(jnp.linalg.slogdet(exchanged[modes[:, :, None], modes[:, None]])[1])
+    logs = jnp.concatenate(logs)
+    return jnp.linalg.slogdet(top)[1] + jax.nn.logsumexp(logs) - jnp.log(len(logs))
 
 
 def _distinct(starts: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
@@ -161,15 +209,43 @@ class GaugeBackflow:
         return bool(self.moving or self.starts)
 
     @cached_property
-    def _sets(self) -> tuple[list[int], list[int], list[tuple[int, ...]]]:
-        """The fixed sites, the sites where the moving fermions can start, and all sets of the latter."""
+    def _sets(self) -> tuple[list[int], list[int], list[_Exchanges]]:
+        """The core, the other sites, and how the sets of full sites differ from the core."""
+        full = self.matter.occupied[0]
         if self.starts:
-            fixed = sorted(set.intersection(*map(set, self.starts)))
-            free = sorted(set().union(*self.starts) - set(fixed))
-            return fixed, free, [tuple(free.index(x) for x in sorted(set(A) - set(fixed))) for A in self.starts]
-        fixed = [x for x in self.matter.occupied[0] if x not in self.moving]
-        free = [x for x in range(self.matter.lattice.n_sites) if x not in fixed]
-        return fixed, free, list(combinations(range(len(free)), len(self.moving)))
+            sets = [set(A) for A in self.starts]
+        else:
+            fixed = set(full) - set(self.moving)
+            free = [x for x in range(self.matter.lattice.n_sites) if x not in fixed]
+            sets = [fixed | set(A) for A in combinations(free, len(self.moving))]
+        # The core has at most as many sites as are full, so that its columns are linearly independent.
+        count = Counter(x for A in sets for x in A)
+        core = sorted(x for x, k in count.most_common(len(full)) if 2 * k > len(sets))
+        others = sorted(set(count) - set(core))
+        common = set.intersection(*sets)
+        groups = {}
+        for number, A in enumerate(sets):
+            removed = [k for k, x in enumerate(core) if x not in A]
+            added = [k for k, x in enumerate(others) if x in A]
+            # The columns after the exchange, and their order in the definition: sites of all sets first, then the others.
+            order = core.copy()
+            for k, x in zip(removed, added, strict=False):
+                order[k] = others[x]
+            order += [others[x] for x in added[len(removed) :]]
+            place = {x: k for k, x in enumerate(sorted(common) + sorted(A - common))}
+            groups.setdefault(len(added), []).append((number, removed, added, _parity([place[x] for x in order])))
+        colors, exchanges = self.matter.lattice.group.colors, []
+        # A permutation of sites permutes blocks of `colors` columns.
+        for group in groups.values():
+            numbers, removed, added, signs = (np.array(v) for v in zip(*group, strict=True))
+            modes = (color_columns(v, colors) for v in (removed, added))
+            exchanges.append(_Exchanges(numbers, *modes, signs**colors))
+        return core, others, exchanges
+
+    @property
+    def _superpositions(self) -> int:
+        """Number of determinants with their own amplitude."""
+        return sum(len(e.numbers) for e in self._sets[2])
 
     @property
     def _rows(self) -> int:
@@ -228,7 +304,7 @@ class GaugeBackflow:
 
         value = matter.log_loops(params["control"], theta)
         if self._superposed:
-            return value + self._log_moving(params, theta, links, n, row)
+            return value + self._log_moving(params, links, n, row)
         if self.charges:
             return value + self._log_charged(params, links, c, row)
         first = 0
@@ -242,30 +318,27 @@ class GaugeBackflow:
             first += species
         return value
 
-    def _log_moving(self, params: dict, theta: Array, links: Array, n: Array, row: Callable) -> Array:
+    def _log_moving(self, params: dict, links: Array, n: Array, row: Callable) -> Array:
         r"""The superposition of determinants, divided by the root of the mean of $\det F_A^\dagger F_A$.
 
         This factor is gauge invariant and does not depend on $\varphi$, so that the state is linear in $\varphi$.
         """
         lattice, colors = self.matter.lattice, self.matter.lattice.group.colors
-        fixed, free, sets = self._sets
+        core, others, exchanges = self._sets
         weights = params["moving"][0] + 1j * params["moving"][1]
-        columns = color_columns(sets, colors)
         g = params["target"]["g"][:1]
-        start = np.eye(lattice.n_sites * colors)[:, color_columns(fixed + free, colors)]
-        size = colors * len(fixed)
+        start = np.eye(lattice.n_sites * colors)[:, color_columns(core + others, colors)]
+        size = colors * len(core)
 
         occupied = bits_to_indices(n, colors * len(self.matter.occupied[0]))
         W = row(0, g, [start])[occupied]
-        value = _log_superposition(W[:, :size], W[:, size:], weights, columns)
-
         F = covariant_orbitals(g[0], lattice.hop(links), jnp.asarray(start, W.dtype))
         gram = F.conj().T @ F
-        top, side = gram[:size, :size], gram[:size, size:]
-        rest = gram[size:, size:] - side.conj().T @ jnp.linalg.solve(top, side)
-        norms = jnp.linalg.slogdet(rest[columns[:, :, None], columns[:, None]])[1]
-        norm = jnp.linalg.slogdet(top)[1] + jax.nn.logsumexp(norms) - jnp.log(len(sets))
-        return value - norm / 2
+        # Close to a zero of the determinant of the core, large terms cancel. Single precision is too little for that,
+        # so these sums use double precision if it is enabled.
+        W, gram, weights = (v.astype(jnp.result_type(v, jnp.complex128)) for v in (W, gram, weights))
+        value = _log_superposition(W[:, :size], W[:, size:], weights, exchanges)
+        return value - _log_mean_minor(gram, size, exchanges) / 2
 
     def _log_charged(self, params: dict, links: Array, c: dict, row: Callable) -> Array:
         r"""The determinants with the rows of the static charges, divided by the root of the mean of $\det F^\dagger F$.
@@ -344,7 +417,7 @@ class GaugeBackflow:
         params = {"control": traced.control.params, "target": traced.params, "network": network}
         if self._superposed:
             # Random phases, since a symmetric start would stay in its symmetry sector.
-            phase = 2 * jnp.pi * jax.random.uniform(jax.random.fold_in(key, 100), len(self._sets[2]))
+            phase = 2 * jnp.pi * jax.random.uniform(jax.random.fold_in(key, 100), self._superpositions)
             params["moving"] = jnp.array([jnp.cos(phase), jnp.sin(phase)])
         if self.charges:
             # Near the polynomial of the vacuum. Equal rows for a charge and a fermion on its site would exclude each other.
