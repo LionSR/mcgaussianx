@@ -209,10 +209,18 @@ class GaugeLattice:
         rows = np.array([row + [(0, 0, 0)] * (width - len(row)) for row in table])
         return rows[..., 0], rows[..., 1], rows[..., 2]
 
-    def hop(self, theta: Array, amplitudes: Array | None = None) -> Callable[[Array], Array]:
+    @cached_property
+    def sublattices(self) -> np.ndarray | None:
+        """The even and the odd sites, `(2, n_sites / 2)`, if every link joins one of each and both are equally many."""
+        if np.any(self.signs[self.links].prod(1) > 0) or self.signs.sum():
+            return None
+        return np.stack([np.flatnonzero(self.signs == s) for s in (1, -1)])
+
+    def hop(self, theta: Array, amplitudes: Array | None = None) -> Callable[..., Array]:
         """The map `v -> hopping(theta) @ v` for a matrix `v`, without the zeros of `hopping`.
 
         `amplitudes` multiplies every link by a number, and the opposite direction by its conjugate.
+        With a second argument 0 or 1, `v` has only the rows of these `sublattices`, and the result those of the other.
         """
         site, link, sign = self._neighbours
         U = self.hops(theta)
@@ -221,10 +229,15 @@ class GaugeLattice:
         U, sign, c = U[link], sign[..., None, None], self.group.colors
         U = jnp.where(sign == 0, 0, jnp.where(sign > 0, U, U.conj().mT))
 
-        def apply(v):
+        def apply(v, sublattice=None):
+            if sublattice is None:
+                near, matrices = site, U
+            else:
+                to = self.sublattices[1 - sublattice]
+                near, matrices = np.searchsorted(self.sublattices[sublattice], site[to]), U[to]
             # Products and a sum compile to one loop. A matrix product would first store the neighbours of every site.
-            neighbours = v.reshape(self.n_sites, c, -1)[site]
-            return jnp.sum(U[..., None] * neighbours[:, :, None], axis=(1, 3)).reshape(v.shape)
+            neighbours = v.reshape(len(near), c, -1)[near]
+            return jnp.sum(matrices[..., None] * neighbours[:, :, None], axis=(1, 3)).reshape(v.shape)
 
         return apply
 

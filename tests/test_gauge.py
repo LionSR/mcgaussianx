@@ -28,6 +28,7 @@ from mcgaussianx.gauge import (
     structure_factor,
     twist,
 )
+from mcgaussianx.gauge.matter import covariant_orbitals, log_det, orbitals_from_sites
 
 
 @pytest.fixture(autouse=True)
@@ -351,3 +352,30 @@ def test_the_center_of_su3():
     k = np.angle(ratio) * 3 / (2 * np.pi)
     np.testing.assert_allclose(k, np.round(k), atol=1e-10)
     assert len({tuple(r) for r in np.round(k).astype(int) % 3}) == 9
+
+
+def test_orbitals_and_determinant_with_fewer_operations():
+    """The orbitals by sublattices are those of all sites, and `log_det` has the first two derivatives of the logarithm."""
+    lattice = GaugeLattice((2, 4), group=SU2(), staggered=True)
+    key = jax.random.key(3)
+    hop = lattice.hop(lattice.random(key))
+    size = 2 * lattice.n_sites
+    for modes, columns in (([5, 0, 3], slice(None)), ([5, 0, 3], np.array([2, 0, 0, 1])), ([], slice(None))):
+        modes = np.array(modes, int)
+        n = len(np.arange(len(modes))[columns])
+        for shape in ((5,), (5, 1, n), (5, size, n)):
+            c = jax.random.normal(key, shape)
+            expected = covariant_orbitals(c, hop, jnp.eye(size, dtype=complex)[:, modes], columns)
+            np.testing.assert_allclose(
+                orbitals_from_sites(c, hop, lattice, modes, complex, columns), expected, atol=1e-12
+            )
+
+    A, B = jax.random.normal(key, (2, 6, 4))
+
+    def along(f):
+        return lambda t: f((A + t * B).T @ (A + t * B))
+
+    new, exact = along(log_det), along(lambda G: jnp.linalg.slogdet(G)[1])
+    for _ in range(3):
+        np.testing.assert_allclose(new(0.3), exact(0.3), rtol=1e-10)
+        new, exact = jax.grad(new), jax.grad(exact)
