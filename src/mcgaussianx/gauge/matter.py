@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import cached_property
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -51,6 +52,56 @@ def covariant_orbitals(coefficients: Array, hop: Callable, start: Array, columns
 
     first = hop(start) / BOUND
     return jax.lax.scan(step, (start, first, total + coefficients[1] * first[:, columns]), coefficients[2:])[0][2]
+
+
+def orbitals_from_sites(
+    coefficients: Array, hop: Callable, lattice: GaugeLattice, modes: np.ndarray, dtype: Any, columns=slice(None)
+) -> Array:
+    """`covariant_orbitals` whose starts are the unit vectors of `modes`.
+
+    Every hop changes the sublattice, so half of the entries of $T_n(h/b)D$ are zero. They are left out here.
+    """
+    size = lattice.n_sites * lattice.group.colors
+    if lattice.sublattices is None:
+        return covariant_orbitals(coefficients, hop, jnp.asarray(np.eye(size)[:, modes], dtype), columns)
+    rows = color_columns(lattice.sublattices, lattice.group.colors)
+    wanted = np.arange(len(modes))[columns]
+    parts, order = [], []
+    for first in (0, 1):
+        own = np.flatnonzero(np.isin(modes, rows[first]))
+        picked = np.flatnonzero(np.isin(wanted, own))
+        shared = np.searchsorted(own, wanted[picked])
+        if np.array_equal(shared, np.arange(len(own))):
+            shared = slice(None)  # no copy of `now` at every order
+
+        def term(n, now, side, picked=picked, shared=shared):
+            c = jnp.atleast_2d(coefficients[n])
+            c = jnp.broadcast_to(c, (len(c), len(wanted)))[:, picked]
+            return (c if len(c) == 1 else c[rows[side]]) * now[:, shared]
+
+        now = jnp.asarray(rows[first][:, None] == modes[own], dtype)
+        before, sums = None, [term(0, now, first), jnp.zeros((len(rows[0]), len(picked)), dtype)]
+        for n in range(1, len(coefficients)):
+            new = hop(now, (first + n - 1) % 2) / BOUND
+            before, now = now, new if n == 1 else 2 * new - before
+            sums[n % 2] += term(n, now, (first + n) % 2)
+        # Even degrees stay on the sublattice of the start. The rows of sublattice 0 come first.
+        parts.append(jnp.concatenate(sums if first == 0 else sums[::-1]))
+        order.append(picked)
+    both = jnp.concatenate(parts, axis=1)
+    # From the order by sublattices back to the order of the sites and of `columns`.
+    return both[np.argsort(rows.ravel())[:, None], np.argsort(np.concatenate(order))]
+
+
+def log_det(gram: Array) -> Array:
+    r"""$\ln\det G$ of a positive matrix, with exact first and second derivatives but no higher ones.
+
+    With $E=G-G_0$ it is $\ln\det G_0+\mathrm{tr}G_0^{-1}E-\frac12\mathrm{tr}(G_0^{-1}E)^2$ at $G_0=G$. The second
+    derivatives then need one product of matrices per direction instead of the solution of linear equations.
+    """
+    fixed = jax.lax.stop_gradient(gram)
+    B = jnp.linalg.inv(fixed) @ (gram - fixed)
+    return jnp.linalg.slogdet(fixed)[1] + jnp.trace(B).real - jnp.sum(B * B.T).real / 2
 
 
 def color_columns(sites, colors: int) -> np.ndarray:
@@ -179,13 +230,11 @@ class GaugeMatter:
         hop = self.lattice.hop(self.backflow(params["links"], self.lattice, theta))
         dtype = jnp.result_type(theta, 1j)
 
+        def orbitals(g, D):
+            return orbitals_from_sites(g, hop, self.lattice, np.argmax(D, axis=0), dtype)
+
         return tuple(
-            jnp.block(
-                [
-                    [covariant_orbitals(g, hop, jnp.asarray(D, dtype)) for g, D in zip(row, starts, strict=True)]
-                    for row in coefficients
-                ]
-            )
+            jnp.block([[orbitals(g, D) for g, D in zip(row, starts, strict=True)] for row in coefficients])
             for coefficients, starts in self.determinants(params)
         )
 

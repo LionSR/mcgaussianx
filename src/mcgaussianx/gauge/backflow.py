@@ -64,7 +64,7 @@ from gaussianx.vqs.occupations import log_slater
 from jax import Array
 
 from .maps import check_network, convolve, real_parts
-from .matter import BOUND, GaugeMatter, GaugeState, color_columns, covariant_orbitals
+from .matter import BOUND, GaugeMatter, GaugeState, color_columns, log_det, orbitals_from_sites
 
 __all__ = ["GaugeBackflow"]
 
@@ -138,9 +138,8 @@ def _log_mean_minor(gram: Array, size: int, exchanges: list[_Exchanges]) -> Arra
 
 
 def _distinct(starts: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
-    """The different columns of all `starts`, and where each column of `starts` is among them."""
-    columns, where = np.unique(np.concatenate(starts, axis=1), axis=1, return_inverse=True)
-    return columns, where.ravel()
+    """The different modes at which the columns of all `starts` begin, and where that of each column is among them."""
+    return np.unique(np.argmax(np.concatenate(starts, axis=1), axis=0), return_inverse=True)
 
 
 @dataclass(frozen=True)
@@ -299,8 +298,8 @@ class GaugeBackflow:
             start, shared = _distinct(starts)
             columns = jnp.repeat(coefficients, np.array([D.shape[1] for D in starts]), axis=0)
             corrections = jnp.repeat(delta[s], lattice.group.colors, axis=1)
-            start = jnp.asarray(start, delta.dtype)
-            return covariant_orbitals(columns.T[:, None] + corrections[..., None], hop, start, shared)
+            all_coefficients = columns.T[:, None] + corrections[..., None]
+            return orbitals_from_sites(all_coefficients, hop, lattice, start, delta.dtype, shared)
 
         value = matter.log_loops(params["control"], theta)
         if self._superposed:
@@ -314,7 +313,7 @@ class GaugeBackflow:
             species = len(coefficients)
             W = jnp.concatenate([row(first + s, g, starts) for s, g in enumerate(coefficients)])
             value += log_slater(W, n[first * size : (first + species) * size])
-            value -= jnp.linalg.slogdet(F.conj().T @ F)[1] / 2
+            value -= log_det(F.conj().T @ F) / 2
             first += species
         return value
 
@@ -327,12 +326,13 @@ class GaugeBackflow:
         core, others, exchanges = self._sets
         weights = params["moving"][0] + 1j * params["moving"][1]
         g = params["target"]["g"][:1]
-        start = np.eye(lattice.n_sites * colors)[:, color_columns(core + others, colors)]
+        modes = color_columns(core + others, colors)
+        start = np.eye(lattice.n_sites * colors)[:, modes]
         size = colors * len(core)
 
         occupied = bits_to_indices(n, colors * len(self.matter.occupied[0]))
         W = row(0, g, [start])[occupied]
-        F = covariant_orbitals(g[0], lattice.hop(links), jnp.asarray(start, W.dtype))
+        F = orbitals_from_sites(g[0], lattice.hop(links), lattice, modes, W.dtype)
         gram = F.conj().T @ F
         # Close to a zero of the determinant of the core, large terms cancel. Single precision is too little for that,
         # so these sums use double precision if it is enabled.
@@ -359,8 +359,9 @@ class GaugeBackflow:
             start, shared = _distinct(starts)
             widths = np.array([D.shape[1] for D in starts])
             columns = jnp.concatenate([jnp.repeat(q, widths, axis=0) for q in (light, heavy)])
-            start = jnp.asarray(start, jnp.result_type(links, 1j))
-            both = covariant_orbitals(columns.T[:, None], lattice.hop(links, signs), start, np.tile(shared, 2))
+            dtype = jnp.result_type(links, 1j)
+            hop = lattice.hop(links, signs)
+            both = orbitals_from_sites(columns.T[:, None], hop, lattice, start, dtype, np.tile(shared, 2))
             light, heavy = jnp.split(both, 2, axis=1)
             return jnp.concatenate((light, heavy[modes]))
 
