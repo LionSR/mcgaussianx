@@ -7,6 +7,7 @@ r"""Monte Carlo for fermions, bosons, spins, gauge fields and mixtures of them.
 - `minimize`, `natural_gradient`, `adaptive_natural_gradient`, `imaginary_time_step`: optimization of variational states.
 - `estimate`, `jackknife`: means with errors that account for autocorrelation.
 - `purity`: $\mathrm{tr}\,\rho^2$ of a density matrix from samples of its diagonal.
+- `renyi_flow`, `log_ratio`: flow of a density matrix to its lowest Rényi-2 free energy, and free-energy differences.
 - `mcgaussianx.gauge`: U(1) and SU(2) gauge theory with dynamical fermions in two dimensions.
 - `mcgaussianx.models`: wavefunctions built on Gaussian states, among them neural ones.
 - `mcgaussianx.netket`: samplers, operators and drivers for NetKet (optional).
@@ -20,6 +21,7 @@ from .joint import hopping, sample_both
 from .lowrank import LocalSweep
 from .moves import Move, exchange, flip, hamiltonian, independent, reflect, shift, sphere, translate
 from .optimize import adaptive_natural_gradient, imaginary_time_step, minimize, natural_gradient
+from .renyi import log_ratio, renyi_flow
 from .sampling import Block, Chains, Independent, Metropolis
 from .statistics import Estimate, estimate, jackknife
 
@@ -41,10 +43,12 @@ __all__ = [
     "imaginary_time_step",
     "independent",
     "jackknife",
+    "log_ratio",
     "minimize",
     "natural_gradient",
     "purity",
     "reflect",
+    "renyi_flow",
     "sample_both",
     "shift",
     "sphere",
