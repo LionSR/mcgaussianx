@@ -3,7 +3,7 @@
 Variational Monte Carlo for SU(2) links and one species of staggered fermions with two colors, after [arXiv:2607.26131](https://arxiv.org/abs/2607.26131), on the line $\lambda=4/g^2$ with $t=1$, $m=0.5$.
 
 $$
-H=\frac{g^2}{2}\sum_\ell E_\ell^2+\lambda\sum_p(1-\cos B_p)+\frac t2\,(\text{hopping with staggered signs})+m\sum_x(-1)^x n_x
+H=\frac{g^2}{2}\sum_\ell E_\ell^2+\lambda\sum_p(1-\cos B_p)+\frac t2\thinspace (\text{hopping with staggered signs})+m\sum_x(-1)^x n_x
 $$
 
 ## Comparison with the released data
@@ -331,22 +331,50 @@ The runs with a baryon have `--moving`. `--starts shifted` adds the determinants
 - **These samples belong to sets of fermion numbers where several fermions have moved.** The weight of the set where three fermions left one odd site for the same even site is 0.003 instead of 0.013 at $g^2=4$, and 0.010 instead of 0.019 at $g^2=2$. The best factor for every set would raise the overlap only to 0.996 and 0.980.
 - **Other forms of a single determinant did not help.** We tried orbitals that start at another site when most fermions of their site have moved there, coefficients that also depend on the start of an orbital, and matrices of the plaquettes next to a site. With two seeds each, all energies at half filling on 2×2 are at least 1.0906 at $g^2=2$ and 0.3815 at $g^2=4$, against 1.0819 and 0.3773. On 4×4 only an earlier form of the first one was run, which moves the start only if a site is empty and its neighbor full. Its energies, 1.1200 and 1.1240 at $g^2=2$, are higher than those in the table below. These options and their runs are not part of the package.
 
-Energies per site on 4×4 at $m=0.1$:
+**With momentum the minimization of one determinant is more accurate at the same cost.** `--momentum 0.9 --shift 0.01` replaces plain steps in the direction of imaginary time. Energies per site on 4×4 at $m=0.1$. With baryons the first two columns have `--moving`, and `pairs` has both:
 
-| $g^2$ | baryons | one set, or `--moving` | with `shifted` | with `pairs` |
+| $g^2$ | baryons | plain steps | with momentum | `--starts pairs`, plain steps |
 |---|---|---|---|---|
-| 2 | 0 | 1.1184(1), 1.1181(1) | 1.1180(1), 1.1200(7) | 1.1158(1), 1.1157(1) |
-| 2 | 1 | 1.2043(1), 1.2051(1) | 1.2055(7), 1.2049(2) | |
-| 2 | 2 | 1.2926(1), 1.2955(1) | | |
+| 2 | 0 | 1.1184(1), 1.1181(1) | 1.1175(1), 1.1177(1) | 1.1158(1), 1.1157(1) |
+| 2 | 1 | 1.2043(1), 1.2051(1) | 1.2032(1), 1.2026(1) | 1.2020(1), 1.2023(1) |
+| 2 | 2 | 1.2926(1), 1.2955(1) | 1.2911(1), 1.2908(1) | 1.2894(1), 1.2892(1) |
 | 2 | 4 | 1.4846(2), 1.4833(2) | | |
-| 4 | 0 | 0.3893(1), 0.3893(1) | 0.3893(1), 0.3901(1) | failed |
-| 4 | 1 | 0.4607(2), 0.4606(2) | failed | |
-| 4 | 2 | 0.5327(3), 0.5310(2) | | |
+| 4 | 0 | 0.3893(1), 0.3893(1) | 0.3881(1), 0.3884(1) | 0.3876(1), 0.3876(1) |
+| 4 | 1 | 0.4607(2), 0.4606(2) | 0.4581(1), 0.4580(1) | 0.4588(1), 0.4587(1) |
+| 4 | 2 | 0.5327(3), 0.5310(2) | 0.5291(1), 0.5292(1) | 0.5280(1), failed |
 | 4 | 4 | 0.6795(2), 0.6784(2) | | |
 
-- **These energies do not show whether baryons attract or repel.** The total $E_2-2E_1+E_0$ is 0.03 at $g^2=2$ and −0.01 at $g^2=4$, from the lower seed of each. At $g^2=2$ the determinants of `pairs` lower the energy of the vacuum alone by 0.04 in total and its variance from 0.22 to 0.05. The energies with four baryons are higher than those of independent pairs, by 0.26 and 0.09, but nothing shows that the error is the same at every density.
-- **More determinants are no solution for larger lattices.** One moved baryon among many sites is a small part of a state where they move everywhere. The state needs corrections to the determinant at many places independently of each other.
-- **Failed runs.** With `pairs` at $g^2=4$ both seeds were at 0.388 during the minimization, and the energy rose in its last stage. The final chains give 0.398(2) with an R-hat of 1.8, and 0.531. With `shifted` and one baryon at $g^2=4$ both seeds ended at 0.677 and 0.673, 0.21 above the other runs, with the fermions of the wrong vacuum. All of them are in `data/results.csv`.
+- **The metric needs the larger regularization.** With the default, which falls to 0.001, all runs with momentum diverged. Four times the steps or four times the chains without momentum give 1.1176(1) at $g^2=2$, for two and three times the total time.
+- **One determinant is now converged, and not exact.** At $g^2=2$ without baryons, runs with four times the steps, four times the channels or a regularization of 0.1 end between 1.1175 and 1.1178, above `pairs`. A straight line in the variance through the runs with one determinant and `pairs` ends near 1.115, a rough estimate of the exact energy.
+- **`pairs` is a reference for small lattices only.** One moved baryon among many sites is a small part of a state where they move everywhere. The state needs corrections to the determinant at many places independently of each other.
+
+**The accuracy of one determinant does not decrease with the size of the lattice.** Energies per site without baryons, and variance of the energy per site. Two seeds on 4×4, one on the others. The runs at $m=0.1$ have momentum, and those at $m=0.5$ have not:
+
+| lattice | $m$ | $g^2=2$ | variance | $g^2=4$ | variance |
+|---|---|---|---|---|---|
+| 4×4 | 0.1 | 1.1175(1), 1.1177(1) | 0.011 | 0.3881(1), 0.3884(1) | 0.007 |
+| 6×6 | 0.1 | 1.1174(1) | 0.010 | 0.3881(1) | 0.006 |
+| 8×8, `--smaller 4` | 0.1 | 1.1180(1) | 0.017 | 0.3881(1) | 0.007 |
+| 4×4 | 0.5 | 0.6808(1), 0.6808(1) | 0.006 | −0.1265(1), −0.1269(1) | 0.007 |
+| 6×6 | 0.5 | 0.6810(1) | 0.008 | −0.1267(1) | 0.010 |
+| 8×8 | 0.5 | 0.6811(1) | 0.007 | −0.1265(1) | 0.010 |
+
+At $g^2=2$ and $m=0.1$ the 8×8 run, with only 150 steps on that lattice, is less converged than the others. An error of the wavefunction that is the same per site on every lattice would not be visible here.
+
+**Energy of one added baryon**, $E_1-E_0$ for the whole lattice at $m=0.1$, with statistical errors, and with the means of the seeds on 4×4:
+
+| lattice | $g^2=2$ | $g^2=4$ |
+|---|---|---|
+| 2×2, exact | 1.46 | 1.136 |
+| 4×4 | 1.365(2) | 1.117(2) |
+| 6×6 | 1.381(5) | 1.124(4) |
+
+The seeds on 4×4 differ by up to 0.0006 per site. A difference of 0.0003 per site on 6×6 would be 0.01 in total, so the change from 4×4 to 6×6 is not resolved. The exact value at $g^2=2$ is not converged in the flux. At $m=0.5$ the single 6×6 run with one baryon has 0.7477(1) and −0.0656(1) per site at $g^2=2$ and 4.
+
+- **These energies do not show whether baryons attract or repel.** The total $E_2-2E_1+E_0$ on 4×4 is 0.04 at $g^2=2$ and 0.02 at $g^2=4$ with momentum. With `pairs` it is 0.01 and −0.03, so it depends on the wavefunction.
+- **Larger forms of one determinant did not help on 4×4 either.** At $g^2=2$, a sum of two or four determinants that each have a network gives 1.1181(1) and 1.1178(1) without momentum, although it lowers the energies on 2×2 by 0.005 and 0.007. With momentum, hops around the plaquettes next to a link, with amplitudes from the network, give 1.1177(1) and 1.1181(1) for two seeds, and 1.1176(1) with four times the steps. On 2×2, hidden fermions with extra rows and columns of the determinant did not change the energies. These options and their runs are not part of the package. On 2×2 two links join the same neighbors, so it is a poor test for larger lattices.
+- **Two moving baryons needed a better formula for small determinants.** Earlier versions took the second derivatives of the 6×6 determinants of the superposition from a factorization. For a few samples in $10^5$ they were wrong by orders of magnitude, in double precision too. In one test with 81920 samples the variance of the energy was 557 instead of 0.14, and minimizations with momentum diverged. Up to six rows the determinants are now sums of products. All runs above with two or more baryons, except those with momentum, are from before this change. Their final variances have no such outliers except in the failed run at $g^2=4$ with `pairs`, 11(11) per site, but their minimization may have been disturbed. Three or more moving SU(3) baryons, and four or more of SU(2), still use the factorization.
+- **Failed runs.** With `shifted` and one baryon at $g^2=4$ both seeds ended at 0.677 and 0.673, 0.21 above the other runs, with the fermions of the wrong vacuum. Without a baryon `shifted` gives 1.1180(1) and 1.1200(7) at $g^2=2$ and 0.3893(1) and 0.3901(1) at $g^2=4$, no better than one set. An earlier version of the program failed with `pairs` at $g^2=4$, with 0.398(2) and 0.531. The runs in the table are from the current sampler of the fermions.
 
 ## Commands
 
@@ -359,6 +387,8 @@ python su2_matter.py run --g2 2 --L 8 --maps --backflow --single --smaller 4 --c
 python su2_matter.py run --g2 0.7 --L 4 --maps --backflow --single --refresh 10
 python su2_matter.py run --colors 3 --baryons 1 --g2 4 --L 4 --maps --backflow --single --chunk 32    # 35 minutes
 python su2_matter.py run --colors 3 --baryons 2 --moving --g2 4 --L 4 --maps --backflow --single --chunk 32 --draws 64    # 85 minutes
+python su2_matter.py run --colors 3 --g2 4 --mass 0.1 --L 6 --maps --backflow --single --momentum 0.9 --shift 0.01 --chunk 32 --draws 64    # 2.3 hours
+python su2_matter.py run --colors 3 --g2 4 --mass 0.1 --L 8 --smaller 4 --maps --backflow --single --momentum 0.9 --shift 0.01 --chunk 16 --draws 16    # 3 hours
 python su2_matter.py run --colors 3 --starts pairs --g2 4 --mass 0.1 --L 2 --maps --backflow --single --draws 64    # 8 minutes
 python sectors.py --g2 4    # 10 minutes
 python su2_matter.py run --g2 4 --mass 2 --L 4 --charges 0 9 --string --maps --backflow --single --chunk 32 --draws 64    # 55 minutes

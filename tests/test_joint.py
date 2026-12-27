@@ -12,6 +12,7 @@ from gaussianx.vqs.conditional import Amplitude, Conditional, FermiGibbs, PairTa
 
 import mcgaussianx as mc
 from mcgaussianx.gauge import SU2, SU3, U1, GaugeBackflow, GaugeLattice, GaugeMatter, KogutSusskind
+from mcgaussianx.gauge.backflow import _small_det
 
 
 @pytest.fixture(autouse=True)
@@ -143,6 +144,22 @@ def test_moving_fermions_at_a_zero_of_the_wavefunction():
     links = lattice.random(jax.random.key(3))
     far = jnp.zeros(32, int).at[jnp.array([20, 21, 22, 23])].set(1)
     assert state.log_psi(state.params, {"link": links, "fermion": far}).real == -jnp.inf
+
+
+@pytest.mark.parametrize("n", [2, 3, 4, 5, 6])
+def test_small_determinants_and_their_derivatives_where_two_singular_values_vanish(n):
+    r"""At $M=\mathrm{diag}(D,0,0)$ the second derivative of $\det(M+tA)$ is $2\det D\det A_{22}$."""
+    rng = np.random.default_rng(n)
+    A, *bases = rng.normal(size=(3, n, n)) + 1j * rng.normal(size=(3, n, n))
+    Q, P = (np.linalg.qr(v)[0] for v in bases)
+    D = np.arange(1.0, n + 1) * (np.arange(n) < n - 2)
+    line = lambda t: _small_det(Q @ (jnp.diag(D) + t * A) @ P)
+    phase = np.linalg.det(Q) * np.linalg.det(P)
+    np.testing.assert_allclose(line(1.0), phase * np.linalg.det(np.diag(D) + A), rtol=1e-12)
+    slope = lambda t: jax.jvp(line, (t,), (1.0,))[1]
+    first, second = jax.jvp(slope, (0.0,), (1.0,))
+    np.testing.assert_allclose(first, 0, atol=1e-12)
+    np.testing.assert_allclose(second, 2 * phase * np.prod(D[: n - 2]) * np.linalg.det(A[n - 2 :, n - 2 :]), rtol=1e-12)
 
 
 def test_static_charges_where_one_determinant_vanishes():

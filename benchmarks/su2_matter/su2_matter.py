@@ -175,7 +175,8 @@ def sample_fermions(args, lattice, H, traced, links, start=None):
     sgd = cache(optax.sgd)  # `mc.minimize` compiles again for a new optimizer
     stages = ((0.02, 1e-2), (0.02, 1e-3), (0.005, 1e-3))
     for step, shift in stages:
-        rate, values = sgd(min(step, 0.8 * float(H.longest_step))), []
+        shift = max(shift, args.shift)
+        rate, values = sgd(min(step, 0.8 * float(H.longest_step)), momentum=args.momentum or None), []
         for done in range(0, max(steps, 1), block):
             if args.refresh:
                 # Chains that only continue cannot see a second maximum of |psi|^2 at high energy, which then grows.
@@ -326,6 +327,8 @@ def run(args) -> None:
         "maps": args.maps,
         "backflow": args.backflow,
         "backflow_steps": args.backflow_steps if args.backflow else 0,
+        "momentum": args.momentum,
+        "shift": args.shift,
         "width": args.width,
         "moving": args.moving,
         "starts": " ".join(args.starts),
@@ -359,6 +362,7 @@ def run(args) -> None:
         + "_backflow" * args.backflow
     )
     kind += f"_n{args.backflow_steps}" * (args.backflow and args.backflow_steps != 450)
+    kind += f"_mom{args.momentum:g}" * bool(args.momentum) + f"_shift{args.shift:g}" * bool(args.shift)
     kind += f"_h{args.width}" * (args.backflow and args.width != 16)
     kind += "_moving" * args.moving + "".join(f"_{s}" for s in args.starts)
     kind += f"_charges{'-'.join(map(str, args.charges))}" * bool(args.charges)
@@ -396,6 +400,8 @@ def collect(args) -> None:
         "maps",
         "backflow",
         "backflow_steps",
+        "momentum",
+        "shift",
         "width",
         "moving",
         "starts",
@@ -421,6 +427,8 @@ def collect(args) -> None:
     absent |= {"charges": "", "determinants": 1, "string": False}
     absent |= {
         "width": 16,
+        "momentum": 0.0,
+        "shift": 0.0,
         "moving": False,
         "starts": "",
         "refresh": 0,
@@ -482,6 +490,10 @@ if __name__ == "__main__":
     r.add_argument("--backflow", action="store_true", help="orbitals that depend on the occupations")
     r.add_argument("--backflow-steps", type=int, default=450)
     r.add_argument(
+        "--momentum", type=float, default=0.0, help="with --backflow, momentum; 0.9 needs --shift 0.01 to be stable"
+    )
+    r.add_argument("--shift", type=float, default=0.0, help="with --backflow, smallest regularization of the metric")
+    r.add_argument(
         "--refresh", type=int, default=0, help="with --backflow, steps after which 1/8 of the chains start at random"
     )
     r.add_argument(
@@ -519,8 +531,8 @@ if __name__ == "__main__":
     c.add_argument("data", type=Path)
     c.set_defaults(call=collect)
     args = parser.parse_args()
-    if args.call is run and (args.smaller or args.refresh) and not args.backflow:
-        parser.error("--smaller and --refresh need --backflow")
+    if args.call is run and (args.smaller or args.refresh or args.momentum or args.shift) and not args.backflow:
+        parser.error("--smaller, --refresh, --momentum and --shift need --backflow")
     if args.call is run and args.charges and not args.backflow:
         parser.error("--charges needs --backflow")
     if args.call is run and args.string and not args.charges:

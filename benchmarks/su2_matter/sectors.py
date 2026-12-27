@@ -24,7 +24,7 @@ from su2_matter import problem, sample_fermions, trace_fermions
 SETTINGS = {"L": 2, "colors": 3, "t": 1.0, "baryons": 0, "moving": False, "degree": 6, "maps": True, "backflow": True}
 SETTINGS |= {"backflow_steps": 450, "width": 16, "single": True, "charges": [], "determinants": 4, "string": False}
 SETTINGS |= {"smaller": 0, "large_steps": 150, "refresh": 0, "steps": 200, "chains": 512, "warmup": 200, "chunk": 128}
-SETTINGS |= {"fermion_electric": 1.0}
+SETTINGS |= {"fermion_electric": 1.0, "momentum": 0.0, "shift": 0.0}
 
 
 def solve(args):
