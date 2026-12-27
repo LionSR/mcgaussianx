@@ -149,11 +149,16 @@ The networks do not depend on the size of the lattice. With `--smaller 4` they s
 
 | $g^2$ | 4×4 | 6×6 | 8×8, two seeds |
 |---|---|---|---|
+| 0.2, `--refresh 10` on 8×8 | 1.6581(3) to 1.6583(3) | | 1.6978(3), 1.6927(3) |
+| 0.4, `--refresh 10` on 8×8 | 1.5688(3) to 1.5695(3) | | 1.5955(3), 1.5955(2) |
+| 1, `--refresh 10` on 8×8 | 1.2786(3) | | 1.2822(1), 1.2823(1) |
 | 1.155 | 1.1980(3) | 1.1998(2) | 1.1993(1), 1.1993(1) |
 | 2 | 0.7474(2), 0.7477(2) | 0.7479(2) | 0.7479(1), 0.7479(1) |
 | 2.828 | 0.4114(3) | 0.4107(2) | 0.4109(2), 0.4110(1) |
 
-The variance of the total energy grows from about 0.1 on 4×4 to 0.5 on 8×8.
+For $g^2\ge1$ the variance of the total energy grows from about 0.1 on 4×4 to 0.5 on 8×8. This is about the same per site.
+
+**At weak coupling the 8×8 runs are less converged.** At $g^2=0.2$ the two seeds differ by 0.005, more than ten statistical errors. Their variances, 2.0 and 1.2, are 0.031 and 0.019 per site, against 0.008 on 4×4. At 0.4 the seeds agree, but the variance per site, 0.019, is also higher than on 4×4, where it is 0.005 to 0.008. So the increase of the energy from 4×4 to 8×8, by up to 0.04 at $g^2=0.2$, is an upper limit of the effect of the size.
 
 ### Comparison with another neural-network calculation
 
@@ -161,7 +166,7 @@ Spriggs et al. ([arXiv:2612.19469](https://arxiv.org/abs/2612.19469), [data](htt
 
 | $g^2$ | maps and backflow | arXiv:2612.19469 |
 |---|---|---|
-| 0.2 | 1.6583(3) | 1.7892(56) |
+| 0.2 | 1.6581(3) to 1.6583(3) | 1.7892(56) |
 | 0.4 | 1.5688(3) to 1.5695(3) | 1.6305(33) |
 | 0.7 | 1.4278(3) to 1.4287(3) | 1.4473(17) |
 | 1 | 1.2786(3) | 1.2947(16) |
@@ -172,6 +177,17 @@ Spriggs et al. ([arXiv:2612.19469](https://arxiv.org/abs/2612.19469), [data](htt
 | 20 | −0.4160(4) | −0.4146(23) |
 
 All of ours are lower, at $g^2=4$ and 20 by no more than about two of their standard errors. At $g^2=2$ ours is lower by 0.006 on 6×6 and 8×8 too. `published_2612.19469.csv` has the released energies.
+
+On 8×8, with two seeds:
+
+| $g^2$ | maps and backflow | arXiv:2612.19469 | difference |
+|---|---|---|---|
+| 0.2 | 1.6978(3), 1.6927(3) | 1.8050(29) | 0.107 to 0.112 |
+| 0.4 | 1.5955(3), 1.5955(2) | 1.6376(17) | 0.042 |
+| 1 | 1.2822(1), 1.2823(1) | 1.2958(7) | 0.013 |
+| 2 | 0.7479(1), 0.7479(1) | 0.7541(19) | 0.006 |
+
+**Both calculations use the same Hamiltonian.** All prefactors and constants of their Eq. (1) agree with ours. Phases on the sites and signs of the links turn their hopping matrix into ours. For $U=1$ and $m=0.5$ on 4×4 the fermions have the energy −16.94427190999916 here and −16.944271909999316 in their Table 2. We also evaluated their released states with their released code and with the Hamiltonian of this package, on 128 of their 1024 samples on 4×4 at $g^2=0.2$, 0.4 and 1. The real part of every term agrees sample by sample, within $10^{-5}$ per site. The means are 1.784(13), 1.627(7) and 1.297(4), in agreement with their published energies. So the difference is one of the wavefunctions. Theirs has 68 parameters. The imaginary part of the electric energy differs by up to 0.002 per site for single samples, and we did not look for the cause. This comparison is not part of this folder.
 
 **Failures at weak coupling.** At $g^2=0.4$ and 0.7, half of six runs developed a second maximum of $|\Psi|^2$ at high energy, where chains that start at random stay. Their R-hat is above 7. With `--refresh 10`, one eighth of the chains starts at random again after every ten steps. Then one of six runs failed, with an R-hat of 5.4. The ranges in the table are the valid runs. All rows are in `data/results.csv`.
 
