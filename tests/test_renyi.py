@@ -61,7 +61,7 @@ def test_gradient_and_fixed_point():
     for _ in range(300):
         step = flow(psi, draws=None)
         psi = psi + min(0.1, 0.2 / float(step.speed)) * step.velocity
-    assert 0 <= free_energy(psi) - free_energy(best) < 1e-3
+    assert abs(free_energy(psi) - free_energy(best)) < 1e-6
 
 
 def test_log_ratio():
