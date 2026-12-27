@@ -90,10 +90,16 @@ class _Tangents(NamedTuple):
     variance: Array
 
 
-def _tangents(log_psi, params, x, local, weights, clip, chunk) -> _Tangents:
+def ravel_real(params: Any) -> tuple[Array, Callable]:
+    """`ravel_pytree` of parameters that must be real."""
     flat, unravel = ravel_pytree(params)
     if jnp.iscomplexobj(flat):
         raise TypeError("The parameters must be real; store real and imaginary parts separately.")
+    return flat, unravel
+
+
+def _tangents(log_psi, params, x, local, weights, clip, chunk) -> _Tangents:
+    flat, unravel = ravel_real(params)
 
     def parts(theta, z):
         value = log_psi(unravel(theta), z)
