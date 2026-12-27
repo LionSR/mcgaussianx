@@ -94,11 +94,25 @@ def _scale(A: Array) -> Array:
 
 
 def _small_det(M: Array) -> Array:
-    """Determinants of matrices `(..., n, n)`, with derivatives that hold at any rank."""
-    if M.shape[-1] != 3:
+    """Determinants of matrices `(..., n, n)`, with derivatives that hold at any rank.
+
+    From two to six rows they are sums of products. The second derivatives from a factorization can be wrong by several
+    orders of magnitude where several singular values are small, which happens for a few samples in 10^5.
+    """
+    n = M.shape[-1]
+    if n == 2:
+        return M[..., 0, 0] * M[..., 1, 1] - M[..., 0, 1] * M[..., 1, 0]
+    if n == 3:
+        a, b, c = (M[..., k] for k in range(3))
+        return jnp.sum(a * jnp.cross(b, c), axis=-1)
+    if not 4 <= n <= 6:
         return det_smooth(M)
-    a, b, c = (M[..., k] for k in range(3))
-    return jnp.sum(a * jnp.cross(b, c), axis=-1)  # no factorization of many small matrices
+    # Laplace expansion along the first columns. The size of both blocks is two or three.
+    k = n // 2
+    rows = np.array(list(combinations(range(n), k)))
+    others = np.array([np.setdiff1d(range(n), r) for r in rows])
+    signs = (-1.0) ** (rows - np.arange(k)).sum(1)
+    return (_small_det(M[..., rows, :k]) * _small_det(M[..., others, k:])) @ signs.astype(M.real.dtype)
 
 
 def _log_superposition(core: Array, others: Array, weights: Array, exchanges: list[_Exchanges]) -> Array:
