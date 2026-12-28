@@ -150,6 +150,7 @@ The networks do not depend on the size of the lattice. With `--smaller 4` they s
 | $g^2$ | 4×4 | 6×6 | 8×8, two seeds |
 |---|---|---|---|
 | 0.2, `--refresh 10` on 8×8 | 1.6581(3) to 1.6583(3) | | 1.6978(3), 1.6927(3) |
+| 0.2, `--refresh 10 --large-steps 600` on 8×8 | | | 1.6882(2), 1.6904(2) |
 | 0.4, `--refresh 10` on 8×8 | 1.5688(3) to 1.5695(3) | | 1.5955(3), 1.5955(2) |
 | 1, `--refresh 10` on 8×8 | 1.2786(3) | | 1.2822(1), 1.2823(1) |
 | 1.155 | 1.1980(3) | 1.1998(2) | 1.1993(1), 1.1993(1) |
@@ -158,7 +159,7 @@ The networks do not depend on the size of the lattice. With `--smaller 4` they s
 
 For $g^2\ge1$ the variance of the total energy grows from about 0.1 on 4×4 to 0.5 on 8×8. This is about the same per site.
 
-**At weak coupling the 8×8 runs are less converged.** At $g^2=0.2$ the two seeds differ by 0.005, more than ten statistical errors. Their variances, 2.0 and 1.2, are 0.031 and 0.019 per site, against 0.008 on 4×4. At 0.4 the seeds agree, but the variance per site, 0.019, is also higher than on 4×4, where it is 0.005 to 0.008. So the increase of the energy from 4×4 to 8×8, by up to 0.04 at $g^2=0.2$, is an upper limit of the effect of the size.
+**At weak coupling the 8×8 runs are not converged.** At $g^2=0.2$ the two seeds differ by 0.005 after 150 steps on 8×8, and by 0.002 after 600 steps. Both are about eight or more statistical errors. The 600 steps lower the energy by 0.010 and 0.002. The variance per site falls from 0.031 and 0.019 to 0.009 and 0.014, against 0.008 on 4×4. In the last stage of the first long run the mean energy per site is 0.007 higher in the second half of the steps than in the first (`drift_of_energy`). We did not look for the cause. At 0.4 the seeds agree, but the variance per site, 0.019, is higher than on 4×4, where it is 0.005 to 0.008. So the energy of 8×8 minus that of 4×4, 0.030 at $g^2=0.2$, contains an error of the minimization and is not a pure effect of the size.
 
 ### Comparison with another neural-network calculation
 
@@ -182,7 +183,8 @@ On 8×8, with two seeds:
 
 | $g^2$ | maps and backflow | arXiv:2612.19469 | difference |
 |---|---|---|---|
-| 0.2 | 1.6978(3), 1.6927(3) | 1.8050(29) | 0.107 to 0.112 |
+| 0.2, 150 steps on 8×8 | 1.6978(3), 1.6927(3) | 1.8050(29) | 0.107 to 0.112 |
+| 0.2, 600 steps on 8×8 | 1.6882(2), 1.6904(2) | 1.8050(29) | 0.115 to 0.117 |
 | 0.4 | 1.5955(3), 1.5955(2) | 1.6376(17) | 0.042 |
 | 1 | 1.2822(1), 1.2823(1) | 1.2958(7) | 0.013 |
 | 2 | 0.7479(1), 0.7479(1) | 0.7541(19) | 0.006 |

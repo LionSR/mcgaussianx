@@ -20,7 +20,8 @@ dependencies = [
 
 [project.optional-dependencies]
 # NetKet imports flax.nnx, which needs a private name of JAX that 0.12.2 removed (flax 0.12.12).
-netket = ["netket>=3.23", "flax>=0.12", "jax!=0.12.2"]
+# Numba, which NetKet imports, needs np.row_stack, which NumPy 2.6 removed.
+netket = ["netket>=3.23", "flax>=0.12", "jax!=0.12.2", "numpy<2.6"]
 examples = ["matplotlib>=3.10", "gaussianx[benchmarks]"]
 test = ["mcgaussianx[netket,examples]", "pytest>=8"]
 
