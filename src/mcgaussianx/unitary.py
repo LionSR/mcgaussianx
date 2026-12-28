@@ -158,8 +158,9 @@ def connected_states(
         sums over the row unbiased. The random numbers are a function of the occupations $x$, so a row is always the
         same, and its error averages out only over different $x$.
     """
+    terms = terms or {(0, 0, 0): 0.0}
     order = sorted(terms)
-    coefficients = jnp.asarray(np.array([terms[t] for t in order]))
+    coefficients = jnp.asarray(1.0 * np.array([terms[t] for t in order]))
     moves = sorted({t[:2] for t in order})
     number = {move: i for i, move in enumerate(moves)}
     segment = jnp.asarray([number[t[:2]] for t in order])
