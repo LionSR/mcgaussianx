@@ -148,7 +148,7 @@ def sample_fermions(args, lattice, H, traced, links, start=None):
     superposed = args.moving or args.starts
     starts = starting_sites(args, lattice, traced.matter.occupied[0]) if superposed else ()
     charges = {"charges": tuple(args.charges), "determinants": args.determinants}
-    ansatz = GaugeBackflow(traced.matter, width=args.width, starts=starts, **charges)
+    ansatz = GaugeBackflow(traced.matter, width=args.width, starts=starts, hops=args.hops, **charges)
     joint = ansatz.state(traced, jax.random.key(args.seed), string=args.string)
     if start is not None:
         joint = copy.replace(joint, params=start)
@@ -332,6 +332,7 @@ def run(args) -> None:
         "width": args.width,
         "moving": args.moving,
         "starts": " ".join(args.starts),
+        "hops": args.hops,
         "charges": " ".join(map(str, args.charges)),
         "determinants": args.determinants if args.charges else 1,
         "string": args.string,
@@ -364,7 +365,7 @@ def run(args) -> None:
     kind += f"_n{args.backflow_steps}" * (args.backflow and args.backflow_steps != 450)
     kind += f"_mom{args.momentum:g}" * bool(args.momentum) + f"_shift{args.shift:g}" * bool(args.shift)
     kind += f"_h{args.width}" * (args.backflow and args.width != 16)
-    kind += "_moving" * args.moving + "".join(f"_{s}" for s in args.starts)
+    kind += "_moving" * args.moving + "".join(f"_{s}" for s in args.starts) + f"_hops{args.hops}" * bool(args.hops)
     kind += f"_charges{'-'.join(map(str, args.charges))}" * bool(args.charges)
     kind += "_string" * args.string
     kind += f"_d{args.determinants}" * (bool(args.charges) and args.determinants != 4)
@@ -405,6 +406,7 @@ def collect(args) -> None:
         "width",
         "moving",
         "starts",
+        "hops",
         "charges",
         "determinants",
         "string",
@@ -431,6 +433,7 @@ def collect(args) -> None:
         "shift": 0.0,
         "moving": False,
         "starts": "",
+        "hops": 0,
         "refresh": 0,
         "smaller": 0,
         "large_steps": 0,
@@ -508,6 +511,9 @@ if __name__ == "__main__":
         "odd site moved to an empty even site",
     )
     r.add_argument(
+        "--hops", type=int, default=0, choices=(0, 1, 2), help="with --backflow, largest number of hops of whole sites"
+    )
+    r.add_argument(
         "--charges", type=int, nargs="+", default=[], help="with --backflow, sites of static charges of SU(2)"
     )
     r.add_argument("--string", action="store_true", help="with --charges, start from an unbroken string")
@@ -541,5 +547,7 @@ if __name__ == "__main__":
         parser.error("--moving needs --backflow and --baryons, and does not work with --smaller")
     if args.call is run and args.starts and (not args.backflow or args.smaller or args.charges):
         parser.error("--starts needs --backflow, and does not work with --smaller or --charges")
+    if args.call is run and args.hops and (not args.backflow or args.moving or args.starts or args.charges):
+        parser.error("--hops needs --backflow, and does not work with --moving, --starts or --charges")
     with jax.enable_x64():
         args.call(args)
