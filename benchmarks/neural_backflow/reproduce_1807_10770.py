@@ -1,59 +1,31 @@
-"""Neural-network backflow for the periodic Hubbard model, arXiv:1807.10770, Tables II and III.
+"""Neural-network backflow for the 4 x 4 Hubbard model, arXiv:1807.10770: Table II and Figs. 9 to 11.
 
-The reference determinant is an unrestricted Hartree-Fock state found by gaussianx. NetKet
-samples and optimizes it, a spin-controlled rotation of it, or its neural backflow.
+    python reproduce_1807_10770.py --figures six_sites     # five small states, under a minute
+    python reproduce_1807_10770.py --shard 0 8             # one eighth of the optimizations
+    python reproduce_1807_10770.py --stage collect         # write the tables and draw
 
-    python reproduce_1807_10770.py --grid test       # 2 x 3 sites, under a minute on a laptop
-    python reproduce_1807_10770.py --grid table --shard 0 8
-    python reproduce_1807_10770.py --grid table --output data/energies.csv
+`README.md` explains the settings. Energies are in units of the hopping.
 """
 
 from pathlib import Path
-from time import perf_counter
 from typing import Literal
 
 import flax.linen as nn
 import gaussianx as ng
 import jax
 import jax.numpy as jnp
+import matplotlib.pyplot as plt
 import netket as nk
 import numpy as np
-from gaussianx import experiment as ex
+import pandas as pd
+from gaussianx import ed
+from gaussianx.experiment import Config, Run, SweepOptions, make_files, records, run_cli
+from gaussianx.reference import Hubbard, Lattice, Problem, Sector
 
 from mcgaussianx import models, netket
 
 HERE = Path(__file__).parent
-
-
-class Point(ex.Config):
-    """One optimization, followed by an evaluation on fresh Markov chains."""
-
-    shape: tuple[int, int] = (4, 4)
-    down: int = 7
-    up: int = 7
-    U: float = 8.0
-    ansatz: Literal["slater", "controlled", "backflow"] = "backflow"
-    reference: Literal["hartree_fock", "free", "random"] = "hartree_fock"
-    """Initial determinant: unrestricted Hartree-Fock, occupied hopping eigenstates, or random orbitals."""
-    jastrow: bool = False
-    """Multiply by the charge Jastrow factor that Table I includes in every wavefunction."""
-    hidden: int = 256
-    """Hidden neurons of each of the two networks."""
-    steps: int = 2000
-    samples: int = 2048
-    chains: int = 512
-    rate: float = 0.02
-    diag_shift: float = 1e-3
-    seed: int = 0
-    validation: int = 2**18
-
-
-class Options(ex.Config):
-    grid: Literal["test", "pilot", "gap", "filling", "jastrow", "start", "table", "width", "size"] = "test"
-    shard: tuple[int, int] = (0, 1)
-    root: Path = ex.data_root("neural-backflow")
-    output: Path | None = None
-    """Write the finished points of the grid to this CSV file."""
+DATA = HERE / "data"
 
 
 class Orbitals(nn.Module):
@@ -68,35 +40,6 @@ class Orbitals(nn.Module):
         layer = lambda width: nn.Dense(width, param_dtype=jnp.float64, kernel_init=small, bias_init=small)
         s = 2.0 * x - 1.0
         return jnp.concatenate([layer(size)(nn.relu(layer(self.hidden)(s))) for size in self.sizes], -1)
-
-
-def hartree_fock(p: Point, H):
-    """Lowest of several unrestricted Hartree-Fock states from random starts."""
-    n = p.shape[0] * p.shape[1]
-    keys = jax.random.split(jax.random.key(1000 + p.seed), 2 * 16)
-
-    def start(key, k):
-        return jnp.linalg.qr(jax.random.normal(key, (n, k)))[0]
-
-    x0 = ng.vqs.SpinSlater(
-        jax.vmap(lambda k: start(k, p.down))(keys[:16]), jax.vmap(lambda k: start(k, p.up))(keys[16:])
-    )
-    return ng.minimizers.minimize_multistart(H, x0, max_steps=2000).checked()
-
-
-def initial_determinant(p: Point, H):
-    """The reference determinant of the ansatz; its orbitals are optimized with the network."""
-    if p.reference == "hartree_fock":
-        return hartree_fock(p, H).value
-    n = p.shape[0] * p.shape[1]
-    keys = jax.random.split(jax.random.key(2000 + p.seed), 2)
-    noise = [jax.random.normal(key, (n, n)) for key in keys]
-    if p.reference == "random":
-        frames = [jnp.linalg.qr(a)[0] for a in noise]
-    else:
-        # The perturbation only selects orbitals in the partially filled shell.
-        frames = [jnp.linalg.eigh(jnp.real(H.hopping) + 1e-6 * (a + a.T))[1] for a in noise]
-    return ng.vqs.SpinSlater(frames[0][:, : p.down], frames[1][:, : p.up])
 
 
 class ChargeJastrow:
@@ -116,112 +59,221 @@ class ChargeJastrow:
         return out if mutable is False else (out, {})
 
 
-def model(p: Point, reference):
-    if p.jastrow:
-        return ChargeJastrow(model(ex.replace(p, jastrow=False), reference))
-    if p.ansatz == "slater":
-        return models.KetModel(reference)
-    if p.ansatz == "controlled":
-        zero = ng.transformations.SpinControlledRotation.zero(p.shape[0] * p.shape[1])
-        return models.KetModel(ng.vqs.NonGaussian(reference, zero))
-    return models.NeuralBackflow(reference, Orbitals(p.hidden, (reference.down.size, reference.up.size)))
+class Optimization(Config):
+    """Search for the ground state with one ansatz, and the energy of the result on fresh Markov chains."""
+
+    shape: tuple[int, int] = (4, 4)
+    down: int = 7
+    up: int = 7
+    U: float = 8.0
+    ansatz: Literal["slater", "controlled", "backflow"] = "backflow"
+    """A determinant, a spin-controlled rotation of it, or its neural backflow."""
+    reference: Literal["hartree_fock", "free"] = "hartree_fock"
+    """Initial determinant: unrestricted Hartree-Fock, or occupied eigenstates of the hopping."""
+    jastrow: bool = False
+    """Multiply by the charge Jastrow factor that Table I includes in every wavefunction."""
+    hidden: int = 256
+    """Hidden neurons of each of the two networks."""
+    steps: int = 2000
+    samples: int = 2048
+    chains: int = 512
+    rate: float = 0.02
+    diag_shift: float = 1e-3
+    seed: int = 0
+    validation: int = 2**18
+
+    @property
+    def sites(self) -> int:
+        return self.shape[0] * self.shape[1]
+
+    def determinant(self, H):
+        """The initial determinant. Its orbitals are optimized together with the network.
+
+        Hartree-Fock takes the lowest of the states found from 16 random starts.
+        """
+        if self.reference == "hartree_fock":
+            frame = lambda key, columns: jnp.linalg.qr(jax.random.normal(key, (self.sites, columns)))[0]
+            frames = jax.vmap(frame, (0, None), 0)
+            keys = jax.random.split(jax.random.key(1000 + self.seed), (2, 16))
+            starts = ng.vqs.SpinSlater(frames(keys[0], self.down), frames(keys[1], self.up))
+            return ng.minimizers.minimize_multistart(H, starts, max_steps=2000).checked().value
+        keys = jax.random.split(jax.random.key(2000 + self.seed), 2)
+        noise = [jax.random.normal(key, (self.sites, self.sites)) for key in keys]
+        # The perturbation only selects orbitals in the partially filled shell.
+        down, up = (jnp.linalg.eigh(jnp.real(H.hopping) + 1e-6 * (a + a.T))[1] for a in noise)
+        return ng.vqs.SpinSlater(down[:, : self.down], up[:, : self.up])
+
+    def model(self, determinant):
+        if self.ansatz == "slater":
+            state = models.KetModel(determinant)
+        elif self.ansatz == "controlled":
+            zero = ng.transformations.SpinControlledRotation.zero(self.sites)
+            state = models.KetModel(ng.vqs.NonGaussian(determinant, zero))
+        else:
+            sizes = determinant.down.size, determinant.up.size
+            state = models.NeuralBackflow(determinant, Orbitals(self.hidden, sizes))
+        return ChargeJastrow(state) if self.jastrow else state
+
+    def compute(self, run: Run) -> tuple[dict, dict]:
+        H = ng.operator.Hubbard.square(self.shape, U=self.U)
+        hilbert = netket.fermions(self.sites, self.down, self.up)
+        h = netket.to_netket(H, hilbert)
+        edges = [(int(i), int(j)) for i, j in np.argwhere(np.triu(np.asarray(H.hopping), 1))]
+        sampler = nk.sampler.MetropolisFermionHop(
+            hilbert, graph=nk.graph.Graph(edges=edges), n_chains=self.chains, sweep_size=2 * (self.down + self.up)
+        )
+        state = nk.vqs.MCState(
+            sampler, self.model(self.determinant(H)),
+            n_samples=self.samples, n_discard_per_chain=8, seed=self.seed, sampler_seed=self.seed + 1,
+        )  # fmt: skip
+        decay = lambda step: self.rate / (1 + step / (0.25 * self.steps))
+        driver = nk.driver.VMC_SR(
+            h, nk.optimizer.Sgd(decay), diag_shift=self.diag_shift, momentum=0.9, variational_state=state, mode="real"
+        )
+        log = nk.logging.RuntimeLog()
+        stop = netket.stop_outside_spectrum(H, self.down, self.up)
+        try:
+            driver.run(self.steps, out=log, show_progress=False, callback=stop)
+        except FloatingPointError as error:
+            print(self, error)
+            return {"failed_step": driver.step_count}, {}
+        run.save_state(state.parameters, "parameters.eqx")
+        fresh = netket.independent_state(
+            state, n_samples=self.validation, n_discard_per_chain=200, chunk_size=8192, seed=self.seed + 101
+        )
+        energy = log.data["Energy"]
+        history = {"energy": np.real(np.asarray(energy["Mean"])), "variance": np.asarray(energy["Variance"])}
+        return netket.summary(fresh, h), history
 
 
-def compute(p: Point, run: ex.Run):
-    clock = perf_counter()
-    H = ng.operator.Hubbard.square(p.shape, U=p.U)
-    reference = initial_determinant(p, H)
-    hilbert = netket.fermions(p.shape[0] * p.shape[1], p.down, p.up)
-    h = netket.to_netket(H, hilbert)
-    edges = [(int(i), int(j)) for i, j in np.argwhere(np.triu(np.asarray(H.hopping), 1))]
-    sampler = nk.sampler.MetropolisFermionHop(
-        hilbert, graph=nk.graph.Graph(edges=edges), n_chains=p.chains, sweep_size=2 * (p.down + p.up)
+FILLINGS = (6, 7, 8)  # electrons per spin
+SEEDS = range(4)
+
+
+def optimizations(ansatz: str, seeds=SEEDS, fillings=FILLINGS, **settings) -> list[Optimization]:
+    return [Optimization(down=n, up=n, ansatz=ansatz, seed=seed, **settings) for n in fillings for seed in seeds]
+
+
+# Table II needs the runs with 2000 steps for the determinant with a Jastrow factor, and for the backflow those with
+# 8000 steps from the orbitals of free electrons. The others show how the result depends on the start and the length.
+WIDEST = [
+    *(run for ansatz in ("slater", "controlled", "backflow") for run in optimizations(ansatz, range(3))),
+    *(run for ansatz in ("slater", "backflow") for run in optimizations(ansatz, range(3), jastrow=True)),
+    *optimizations("backflow", fillings=(7,), jastrow=True, reference="free"),
+    *(
+        run
+        for ansatz in ("slater", "backflow")
+        for reference in ("hartree_fock", "free")
+        for run in optimizations(ansatz, jastrow=True, reference=reference, steps=8000)
+    ),
+]
+NARROWER = [
+    run
+    for hidden in (8, 16, 32, 64, 128)
+    for run in optimizations("backflow", jastrow=True, reference="free", steps=8000, hidden=hidden)
+]
+SIX_SITES = [
+    run
+    for jastrow, kinds in ((False, ("slater", "controlled", "backflow")), (True, ("slater", "backflow")))
+    for ansatz in kinds
+    for run in optimizations(
+        ansatz, (0,), (2,), shape=(2, 3), jastrow=jastrow,
+        hidden=16, steps=100, samples=512, chains=64, validation=2**14,
     )
-    state = nk.vqs.MCState(
-        sampler, model(p, reference), n_samples=p.samples, n_discard_per_chain=8, seed=p.seed, sampler_seed=p.seed + 1
-    )
-    decay = lambda step: p.rate / (1 + step / (0.25 * p.steps))
-    driver = nk.driver.VMC_SR(
-        h, nk.optimizer.Sgd(decay), diag_shift=p.diag_shift, momentum=0.9, variational_state=state, mode="real"
-    )
-    log = nk.logging.RuntimeLog()
-    setup, clock = perf_counter() - clock, perf_counter()
-    try:
-        driver.run(p.steps, out=log, show_progress=False, callback=netket.stop_outside_spectrum(H, p.down, p.up))
-    except FloatingPointError as error:
-        print(p, error)
-        return {"failed_step": driver.step_count}
-    training, clock = perf_counter() - clock, perf_counter()
-
-    history = log.data["Energy"]
-    # The validation chains start from new random configurations.
-    fresh = netket.independent_state(
-        state, n_samples=p.validation, n_discard_per_chain=200, chunk_size=8192, seed=p.seed + 101
-    )
-    metrics = {
-        **netket.summary(fresh, h),
-        "reference_energy": float(jnp.real(reference.expect(H))), "parameters": int(state.n_parameters),
-        "setup_seconds": setup, "training_seconds": training, "validation_seconds": perf_counter() - clock,
-        "device": jax.devices()[0].device_kind,
-    }
-    arrays = {"energy": np.real(np.asarray(history["Mean"])), "variance": np.asarray(history["Variance"])}
-    run.save_state(state.parameters, "parameters.eqx")
-    return metrics, arrays
+]  # fmt: skip
 
 
-COLUMNS = (
-    "down", "up", "ansatz", "jastrow", "reference", "steps", "seed", "energy", "error", "variance", "rhat", "failed_step",
-)
+def exact_energy(shape: tuple[int, int], electrons: int, U: float = 8.0) -> float:
+    """Ground-state energy with this number of electrons per spin, from the shared library of exact results."""
+    return ed.exact(Problem(Hubbard(U=U), Lattice.square(*shape), Sector(n_dn=electrons, n_up=electrons))).energy
 
 
-def grid(name: str) -> list[Point]:
-    if name == "test":
-        small = Point(shape=(2, 3), down=2, up=2, hidden=16, steps=100, samples=512, chains=64, validation=2**14)
-        plain = [ex.replace(small, ansatz=a) for a in ("slater", "controlled", "backflow")]
-        return plain + [ex.replace(small, ansatz=a, jastrow=True) for a in ("slater", "backflow")]
-    if name == "pilot":
-        return [Point(steps=100, validation=2**15)]
-    if name == "gap":
-        # Why does the error level off above the published one? One change at a time.
-        base = Point(hidden=64)
-        changes = [
-            {}, {"steps": 8000}, {"rate": 0.005, "steps": 8000}, {"rate": 0.05}, {"samples": 8192, "chains": 2048},
-            {"diag_shift": 1e-4}, {"reference": "free"}, {"reference": "random"},
-        ]
-        return [ex.replace(base, **c, seed=s) for c in changes for s in range(2)]
-    fillings = [(6, 6), (7, 7), (8, 8)]
-    if name == "filling":
-        return [
-            Point(down=d, up=u, ansatz=a, seed=s)
-            for d, u in fillings for a in ("slater", "controlled", "backflow") for s in range(3)
-        ]
-    if name == "jastrow":
-        return [
-            Point(down=d, up=u, ansatz=a, jastrow=True, seed=s)
-            for d, u in fillings for a in ("slater", "backflow") for s in range(3)
-        ]
-    if name == "start":
-        short = [Point(reference="free", jastrow=True, seed=s) for s in range(4)]
-        return short + [
-            Point(down=d, up=u, ansatz=a, reference=r, jastrow=True, steps=8000, seed=s)
-            for d, u in fillings for a in ("slater", "backflow") for r in ("hartree_fock", "free") for s in range(4)
-        ]
-    if name == "table":
-        return list(dict.fromkeys(grid("filling") + grid("jastrow") + grid("start")))
-    if name == "width":
-        return [Point(hidden=w, seed=s) for w in (8, 16, 32, 64, 128, 256) for s in range(3)]
-    return [Point(shape=(x, 4), down=7 * x // 4, up=7 * x // 4, hidden=16 * x, seed=s) for x in (8, 12, 16) for s in range(2)]
+def energies(runs: list[Run]) -> pd.DataFrame:
+    settings = ["down", "up", "ansatz", "jastrow", "reference", "hidden", "steps", "seed"]
+    results = ["energy", "error", "variance", "rhat", "failed_step"]
+    return pd.DataFrame(records(runs)).reindex(columns=[*settings, *results])
 
 
-def main(options: Options) -> None:
-    with jax.enable_x64():
-        runs = ex.sweep(grid(options.grid), compute, shard=options.shard, root=options.root)
-    rows = ex.records(runs)
-    for row in rows:
-        print({k: row[k] for k in row if k.split(".")[-1] in ("ansatz", "jastrow", "down", "hidden", "seed", "energy", "error", "variance", "reference_energy", "reference", "steps", "rate", "samples", "diag_shift", "rhat", "tau", "acceptance", "training_seconds", "validation_seconds")})
-    if options.output is not None:
-        ex.write_rows(options.output, [{k: row.get(k, "") for k in COLUMNS} for row in rows])
+def six_sites(runs: list[Run]) -> pd.DataFrame:
+    return energies(runs).assign(exact=exact_energy((2, 3), 2)).drop(columns="failed_step")
+
+
+def exact() -> pd.DataFrame:
+    return pd.DataFrame({"down": n, "up": n, "energy": exact_energy((4, 4), n)} for n in FILLINGS)
+
+
+def percent(name: str) -> pd.DataFrame:
+    """A table of energies with their relative errors in percent."""
+    table = pd.read_csv(DATA / name)
+    exact = table["down"].map(pd.read_csv(DATA / "exact.csv").set_index("down")["energy"])
+    return table.assign(percent=100 * (table["energy"] - exact) / exact.abs())
+
+
+def mean_over_seeds(table: pd.DataFrame, by: list[str]) -> pd.DataFrame:
+    """Mean and range over the runs that finished, whose number is `seeds`."""
+    return table.groupby(by, as_index=False).agg(
+        percent=("percent", "mean"), lowest=("percent", "min"), highest=("percent", "max"),
+        variance=("variance", "mean"), seeds=("percent", "count"),
+    )  # fmt: skip
+
+
+def table2() -> pd.DataFrame:
+    """Relative errors in percent of the two states in Table II."""
+    runs = percent("energies.csv").query("jastrow")
+    slater = runs.query("ansatz == 'slater' and steps == 2000")
+    backflow = runs.query("ansatz == 'backflow' and steps == 8000 and reference == 'free'")
+    ours = mean_over_seeds(pd.concat([slater, backflow]), ["down", "ansatz"]).drop(columns="variance")
+    paper = pd.read_csv(DATA / "published_tables.csv").query("source == 'Table II'")
+    names = {"slater_jastrow_percent": "slater", "backflow_percent": "backflow"}
+    paper = paper.assign(ansatz=paper["quantity"].map(names)).rename(columns={"value": "published"})
+    return ours.merge(paper[["down", "ansatz", "published"]], on=["down", "ansatz"])
+
+
+def widths() -> pd.DataFrame:
+    """Figs. 9 to 11: relative error in percent and variance for each number of hidden neurons."""
+    runs = pd.concat([percent("narrower.csv"), percent("energies.csv")])
+    runs = runs.query("jastrow and ansatz == 'backflow' and steps == 8000 and reference == 'free'")
+    paper = pd.read_csv(DATA / "published_figures.csv").drop(columns=["up", "error"])
+    paper = paper.rename(columns={"percent": "published", "variance": "published_variance"})
+    return mean_over_seeds(runs, ["down", "hidden"]).merge(paper, on=["down", "hidden"], how="left")
+
+
+FILES = {
+    "energies.csv": (WIDEST, energies),
+    "narrower.csv": (NARROWER, energies),
+    "six_sites.csv": (SIX_SITES, six_sites),
+    "exact.csv": (None, exact),
+    "table2.csv": (None, table2),
+    "fig9_11.csv": (None, widths),
+}
+
+
+@ng.plotting.style()
+def plot() -> None:
+    """Figs. 9 to 11 side by side, with the published values as stars. Bars go from the lowest to the highest seed."""
+    table = pd.read_csv(DATA / "fig9_11.csv")
+    # Ranges of the variance and of the error for each filling
+    limits = {6: ((0, 1.1), (0.4, 1.8)), 7: ((0, 2), (1.2, 4.9)), 8: ((0, 1.5), (2.5, 5.6))}
+    fig, axes = plt.subplots(2, 3, figsize=(6.3, 3.9), layout="constrained")
+    for (above, below), (n, rows) in zip(axes.T, table.groupby("down"), strict=True):
+        spread = rows[["percent", "lowest", "highest"]].to_numpy().T
+        bars = np.abs(spread[1:] - spread[0])
+        ratio = 32 / rows.hidden  # 32 input neurons, one for each site and spin
+        for ax, ours, published in ((above, ratio, ratio), (below, rows.variance, rows.published_variance)):
+            ax.plot(published, rows.published, "*", color=ng.plotting.BLUE, ms=6, label="paper")
+            ax.errorbar(ours, rows.percent, bars, fmt="o", color=ng.plotting.RUST, mfc="white", ms=4, label="this work")
+            ax.set(ylim=limits[n][1])
+        above.set(title=f"$n = {n / 8:g}$", xlim=(0, 4.2), xlabel="input / hidden neurons")
+        below.set(xlim=limits[n][0], xlabel="variance")
+    for ax in axes[:, 0]:
+        ax.set_ylabel("percentage relative error")
+    axes[0, 0].legend(loc="upper left")
+    ng.plotting.savefig(fig, HERE / "fig9_11.pdf", webp=HERE / "fig9_11.webp")
+
+
+def main(options: SweepOptions) -> None:
+    make_files(FILES, DATA, options, root=HERE / "runs", plot=plot)
 
 
 if __name__ == "__main__":
-    ex.run_cli(Options, main)
+    run_cli(SweepOptions, main)
