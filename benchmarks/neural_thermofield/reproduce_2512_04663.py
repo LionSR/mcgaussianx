@@ -1,57 +1,30 @@
 """Doped Hubbard model at finite temperature with a purified neural state, arXiv:2512.04663, Fig. 1(C).
 
-The state starts from free fermions at a small inverse temperature `beta0`. The work operator
-H x 1 - 1 x H0 turns it into the interacting state at `beta0` (Eqs. 10, 11), and H alone cools
-it further. Each step projects imaginary time on the manifold (`mcgaussianx.imaginary_time_step`). The paper fits
-each step by fidelity instead, and multiplies the determinant by a Jastrow factor, absent here.
+    python reproduce_2512_04663.py --figures four_sites     # four sites, about a minute
+    python reproduce_2512_04663.py --shard 0 6              # one sixth of the runs on 4 x 4 sites
+    python reproduce_2512_04663.py --stage collect          # write the tables and draw
 
-    python reproduce_2512_04663.py --grid test       # four sites with an exact reference
-    python reproduce_2512_04663.py --grid square --shard 0 6
+`README.md` explains the settings. Energies are in units of the hopping.
 """
 
 from pathlib import Path
-from time import perf_counter
-from typing import Literal
 
 import flax.linen as nn
 import gaussianx as ng
 import jax
 import jax.numpy as jnp
+import matplotlib.pyplot as plt
 import numpy as np
-from gaussianx import experiment as ex
+import pandas as pd
+from gaussianx import ed
+from gaussianx.experiment import Config, Run, SweepOptions, make_files, records, run_cli
+from gaussianx.reference import Hubbard, Lattice, Problem, Sector
 
 import mcgaussianx as mc
 from mcgaussianx import models, netket
 
-
-class Point(ex.Config):
-    """One cooling run; energies are recorded at every step."""
-
-    shape: tuple[int, int] = (4, 4)
-    down: int = 7
-    up: int = 7
-    U: float = 4.0
-    beta0: float = 0.2
-    beta: float = 4.0
-    step: float = 0.01
-    """Step in the inverse temperature."""
-    channels: int = 16
-    samples: int = 16384
-    power: float = 1.5
-    """The samples follow |psi|**power; the paper calls this umbrella sampling (Eq. H15).
-    A power near 1 leaves few effective samples on larger lattices."""
-    diag_shift: float = 1e-6
-    momentum: float = 0.99
-    """Share of the previous velocity, beyond its known drift, in the guess for the next step."""
-    seed: int = 0
-
-
-class Options(ex.Config):
-    grid: Literal["test", "sampling", "square", "convergence"] = "test"
-    shard: tuple[int, int] = (0, 1)
-    root: Path = ex.data_root("neural-thermofield")
-    output: Path | None = None
-    """Write the cooling curves of the finished points to this CSV file."""
+HERE = Path(__file__).parent
+DATA = HERE / "data"
 
 
 class PairOrbitals(nn.Module):
@@ -92,107 +65,190 @@ def two_layers(physical, auxiliary, U: float):
     )
 
 
-def exact(p: Point, betas):
-    """Canonical energies from the full spectrum, for systems small enough to diagonalize."""
-    space = netket.fermions(p.shape[0] * p.shape[1], p.down, p.up)
-    if space.n_states > 4000:
-        return np.full(len(betas), np.nan)
-    w = np.linalg.eigvalsh(netket.to_netket(ng.operator.Hubbard.square(p.shape, U=p.U), space).to_dense())
-    weights = np.exp(-np.asarray(betas)[:, None] * (w - w[0]))
-    return weights @ w / weights.sum(1)
+class Cooling(Config):
+    """One cooling run from the inverse temperature `beta0` to `beta`, with the energy at every step."""
 
+    shape: tuple[int, int] = (4, 4)
+    down: int = 7
+    up: int = 7
+    U: float = 4.0
+    beta0: float = 0.2
+    beta: float = 4.0
+    step: float = 0.01
+    """Step in the inverse temperature."""
+    channels: int = 16
+    samples: int = 16384
+    power: float = 1.5
+    """The samples follow |psi|**power; the paper calls this umbrella sampling (Eq. H15).
+    A power near 1 leaves few effective samples on larger lattices."""
+    diag_shift: float = 1e-6
+    momentum: float = 0.99
+    """Share of the previous velocity, beyond its known drift, in the guess for the next step."""
+    seed: int = 0
 
-def compute(p: Point, run: ex.Run):
-    n = p.shape[0] * p.shape[1]
-    H = ng.operator.Hubbard.square(p.shape, U=p.U)
-    h = jnp.real(H.hopping)
-    energies, V = jnp.linalg.eigh(h)
-    phi = (V * jnp.exp(-p.beta0 * energies / 2)) @ V.T
-    edges = np.argwhere(np.triu(np.asarray(h), 1))
-    sampler = netket.thermofield_sampler(
-        n, p.down, p.up, edges, n_chains=p.samples, sweep_size=4 * n, machine_pow=p.power
-    )
-    model = models.NeuralThermofield(jnp.stack((phi, phi)), PairOrbitals(p.channels, p.shape))
-    params = model.init(jax.random.key(p.seed), jnp.zeros((1, 4 * n)))["params"]
-    n_parameters = sum(v.size for v in jax.tree.leaves(params))
-    physical = netket.to_netket(two_layers(h, 0 * h, p.U), sampler.hilbert)
-    work = netket.to_netket(two_layers(h, -h, p.U), sampler.hilbert)
+    def compute(self, run: Run) -> tuple[dict, dict]:
+        """Turn free electrons at `beta0` into the interacting state (Eqs. 10 and 11), and cool it with H alone.
 
-    clock = perf_counter()
-    chains = sampler.init_state(model, {"params": params}, p.seed + 1)
-    chains = sampler.reset(model, {"params": params}, chains)
-    _, chains = sampler.sample(model, {"params": params}, state=chains, chain_length=50)
-    switching = round(p.beta0 / p.step)
-    rows = []
-    known = velocity = jax.tree.map(jnp.zeros_like, params)
-    for i in range(round(p.beta / p.step) + 1):
-        # The parameters changed, so the probabilities stored with the chains are stale.
+        Each step projects imaginary time on the manifold. The paper fits each step by fidelity instead.
+        """
+        n = self.shape[0] * self.shape[1]
+        h = jnp.real(ng.operator.Hubbard.square(self.shape, U=self.U).hopping)
+        energies, V = jnp.linalg.eigh(h)
+        phi = (V * jnp.exp(-self.beta0 * energies / 2)) @ V.T
+        sampler = netket.thermofield_sampler(
+            n, self.down, self.up, np.argwhere(np.triu(np.asarray(h), 1)),
+            n_chains=self.samples, sweep_size=4 * n, machine_pow=self.power,
+        )  # fmt: skip
+        model = models.NeuralThermofield(jnp.stack((phi, phi)), PairOrbitals(self.channels, self.shape))
+        params = model.init(jax.random.key(self.seed), jnp.zeros((1, 4 * n)))["params"]
+        n_parameters = sum(v.size for v in jax.tree.leaves(params))
+        # The work operator H x 1 - 1 x H0 until `beta0` is reached, and H x 1 from there on.
+        work, physical = (netket.to_netket(two_layers(h, layer, self.U), sampler.hilbert) for layer in (-h, 0 * h))
+
+        chains = sampler.init_state(model, {"params": params}, self.seed + 1)
         chains = sampler.reset(model, {"params": params}, chains)
-        x, chains = sampler.sample(model, {"params": params}, state=chains, chain_length=2)
-        # The estimate belongs to the state before the step.
-        measured = params
-        # Cooling acts on the pair orbitals as phi -> exp(-tau h) phi. The samples determine the rest.
-        # At fixed temperature, in the switching stage, h acts on both layers and cancels.
-        drift = jax.tree.map(jnp.zeros_like, params)
-        if i >= switching:
-            drift["pairs"] = -h @ params["pairs"]
-        guess = jax.tree.map(lambda d, v, k: d + p.momentum * (v - k), drift, velocity, known)
-        known = drift
-        # Imaginary time is beta / 2.
-        params, velocity, estimate = mc.imaginary_time_step(
-            model, params, work if i < switching else physical, x[:, -1], p.step / 2,
-            power=p.power, shift=p.diag_shift * n_parameters, chunk=512, guess=guess,
-        )
-        rows.append(jnp.stack((*estimate, chains.acceptance)))
-    # The first rows belong to the switching stage and carry no temperature.
-    energy, error, variance, effective, acceptance = np.asarray(jnp.stack(rows[switching:])).T
-    betas = np.arange(switching, len(rows)) * p.step
-    reference = exact(p, betas)
-    arrays = {
-        "beta": betas, "energy": energy, "error": error, "variance": variance, "effective_samples": effective,
-        "acceptance": acceptance, "exact": reference,
-    }
-    run.save_state(measured, "parameters.eqx")
-    metrics = {
-        "final_energy": float(energy[-1]), "worst_deviation": float(np.max(np.abs(energy - reference))),
-        "parameters": sum(v.size for v in jax.tree.leaves(params)), "seconds": perf_counter() - clock,
-        "device": jax.devices()[0].device_kind,
-    }
-    return metrics, arrays
+        _, chains = sampler.sample(model, {"params": params}, state=chains, chain_length=50)
+        switching = round(self.beta0 / self.step)
+        rows = []
+        known = velocity = jax.tree.map(jnp.zeros_like, params)
+        for i in range(round(self.beta / self.step) + 1):
+            # The parameters changed, so the probabilities stored with the chains are stale.
+            chains = sampler.reset(model, {"params": params}, chains)
+            x, chains = sampler.sample(model, {"params": params}, state=chains, chain_length=2)
+            # The estimate belongs to the state before the step.
+            measured = params
+            # Cooling acts on the pair orbitals as phi -> exp(-tau h) phi. The samples determine the rest.
+            # At fixed temperature, in the switching stage, h acts on both layers and cancels.
+            drift = jax.tree.map(jnp.zeros_like, params)
+            if i >= switching:
+                drift["pairs"] = -h @ params["pairs"]
+            guess = jax.tree.map(lambda d, v, k: d + self.momentum * (v - k), drift, velocity, known)
+            known = drift
+            # Imaginary time is beta / 2.
+            params, velocity, estimate = mc.imaginary_time_step(
+                model, params, work if i < switching else physical, x[:, -1], self.step / 2,
+                power=self.power, shift=self.diag_shift * n_parameters, chunk=512, guess=guess,
+            )  # fmt: skip
+            rows.append(jnp.stack((*estimate, chains.acceptance)))
+        run.save_state(measured, "parameters.eqx")
+        # The first rows belong to the switching stage and carry no temperature.
+        names = ("energy", "error", "variance", "effective_samples", "acceptance")
+        observed = dict(zip(names, np.asarray(jnp.stack(rows[switching:])).T, strict=True))
+        return {"parameters": n_parameters}, {"beta": np.arange(switching, len(rows)) * self.step, **observed}
 
 
-def grid(name: str) -> list[Point]:
-    small = Point(shape=(4, 1), down=2, up=2, U=8.0, channels=8, samples=1024, step=0.02)
-    if name == "test":
-        return [ex.replace(small, beta=1.0)]
-    if name == "sampling":
-        return [ex.replace(small, power=a, samples=n, seed=s) for a in (1.0, 1.5, 2.0) for n in (1024, 4096, 16384) for s in range(3)]
-    if name == "convergence":
-        # The baseline is the U = 4 curve of the square grid.
-        changes = (dict(channels=8), dict(channels=32), dict(samples=8192), dict(step=0.005))
-        return [Point(**c, seed=s) for c in changes for s in range(2)]
-    return [Point(U=U, seed=s) for U in (1.0, 2.0, 4.0) for s in range(6)]
+FOUR_SITES = [Cooling(shape=(4, 1), down=2, up=2, U=8.0, channels=8, samples=1024, step=0.02, beta=1.0)]
+COUPLINGS = (1, 2, 4)
+COOLING = [Cooling(U=U, seed=seed) for U in COUPLINGS for seed in range(6)]
+CHANGES = ({"channels": 8}, {"channels": 32}, {"samples": 8192}, {"step": 0.005})  # one at a time, for U = 4
+CONVERGENCE = [Cooling(**change, seed=seed) for change in CHANGES for seed in range(2)]
+SETTINGS = ["U", "channels", "samples", "step"]
 
 
-def main(options: Options) -> None:
-    with jax.enable_x64():
-        runs = ex.sweep(grid(options.grid), compute, shard=options.shard, root=options.root)
-    rows = []
-    for run, record in zip(runs, ex.records(runs), strict=True):
-        curves = run.load_arrays()
-        config = {k: record[k] for k in ("down", "up", "U", "channels", "samples", "power", "step", "momentum", "seed")}
-        columns = ["beta", "energy", "error", "variance", "effective_samples", "acceptance"]
-        if np.isfinite(curves["exact"]).all():
-            columns.append("exact")
-        # Every multiple of 0.05 on the time grid, which covers the temperatures of the Lanczos reference there.
-        picks = [i for i, b in enumerate(curves["beta"]) if abs(b / 0.05 - round(b / 0.05)) < 1e-6]
-        rows += [{**config, **{k: float(curves[k][i]) for k in columns}} for i in picks]
-    if options.output is None:
-        for row in rows:
-            print(row)
-    else:
-        ex.write_rows(options.output, rows)
+def curves(runs: list[Run]) -> pd.DataFrame:
+    """The cooling curves at the multiples of 0.05."""
+    names = ["down", "up", "U", "channels", "samples", "power", "step", "momentum", "seed"]
+    tables = []
+    for run, record in zip(runs, records(runs), strict=True):
+        curve = pd.DataFrame(run.load_arrays())
+        multiple = (20 * curve["beta"]).round(6) % 1 == 0
+        tables.append(curve[multiple].assign(**{name: record[name] for name in names})[[*names, *curve.columns]])
+    return pd.concat(tables)
+
+
+def four_sites(runs: list[Run]) -> pd.DataFrame:
+    table = curves(runs)
+    levels = ed.exact(Problem(Hubbard(U=8), Lattice.chain(4), Sector(n_dn=2, n_up=2), target="thermal"))
+    return table.assign(exact=levels.thermal(table["beta"].to_numpy())["energy"])
+
+
+def reference() -> pd.DataFrame:
+    """Energies of 7 + 7 electrons from the shared library, at all temperatures of the paper and at zero temperature."""
+    betas = np.append(np.arange(20, 403) / 100, np.inf)
+    tables = []
+    for U in COUPLINGS:
+        problem = Problem(Hubbard(U=U), Lattice.square(4, 4), Sector(n_dn=7, n_up=7), target="thermal")
+        exact = ed.ftlm(problem).thermal(betas)
+        tables.append(pd.DataFrame({"U": U, "beta": betas, "energy": exact["energy"], "error": exact["energy_err"]}))
+    return pd.concat(tables)
+
+
+def above_reference(table: pd.DataFrame) -> pd.DataFrame:
+    """The table with the column `above`, the distance of its energies from the reference."""
+    lanczos = pd.read_csv(DATA / "reference.csv").rename(columns={"energy": "reference", "error": "reference_error"})
+    table = table.merge(lanczos, on=["U", "beta"])
+    return table.assign(above=table["energy"] - table["reference"])
+
+
+def deviations() -> pd.DataFrame:
+    """Mean over seeds minus the reference; `error` is the standard error over seeds."""
+    runs = pd.concat([pd.read_csv(DATA / "cooling.csv"), pd.read_csv(DATA / "convergence.csv")])
+    runs["beta"] = runs["beta"].round(6)  # multiples of the step with rounding errors
+    means = runs.groupby([*SETTINGS, "beta"], as_index=False)["energy"].agg(energy="mean", error="sem", seeds="count")
+    return above_reference(means)
+
+
+def main_curves() -> pd.DataFrame:
+    """The part of `deviations.csv` that belongs to the runs of the figure."""
+    table = pd.read_csv(DATA / "deviations.csv")
+    run = Cooling()
+    return table[(table["channels"] == run.channels) & (table["samples"] == run.samples) & (table["step"] == run.step)]
+
+
+def published() -> pd.DataFrame:
+    return above_reference(pd.read_csv(DATA / "published.csv").query("curve == 'neural'"))
+
+
+def agreement() -> pd.DataFrame:
+    """Mean distance of the published energies and of ours from the reference, in windows of the inverse temperature."""
+    tables = {"published": published(), "ours": main_curves()}
+    windows = []
+    for low, high in ((0.2, 0.5), (0.5, 1), (1, 2), (2, 3), (3, 4)):
+        inside = {name: table[table["beta"].between(low, high)] for name, table in tables.items()}
+        means = pd.DataFrame({name: table.groupby("U")["above"].mean() for name, table in inside.items()})
+        windows.append(means.reset_index().assign(low=low, high=high))
+    return pd.concat(windows).sort_values(["U", "low"])[["U", "low", "high", *tables]]
+
+
+FILES = {
+    "four_sites.csv": (FOUR_SITES, four_sites),
+    "cooling.csv": (COOLING, curves),
+    "convergence.csv": (CONVERGENCE, curves),
+    "reference.csv": (None, reference),
+    "deviations.csv": (None, deviations),
+    "agreement.csv": (None, agreement),
+}
+
+
+@ng.plotting.style()
+def plot() -> None:
+    """Fig. 1(C) on the left, and the distances from the reference on the right."""
+    lanczos = pd.read_csv(DATA / "reference.csv")
+    colors = {1: "#1f77b4", 2: "#ff7f0e", 4: "#2ca02c"}  # those of the paper
+    fig, (left, right) = plt.subplots(1, 2, figsize=(6.3, 2.6), layout="constrained")
+    for (U, ours), (_, theirs) in zip(main_curves().groupby("U"), published().groupby("U"), strict=True):
+        line = lanczos[(lanczos["U"] == U) & np.isfinite(lanczos["beta"])]
+        ground = lanczos[(lanczos["U"] == U) & np.isinf(lanczos["beta"])]["energy"].item()
+        left.plot(line["beta"], line["energy"], color="black", lw=1, label="Lanczos" if U == 1 else None)
+        left.errorbar(ours["beta"], ours["energy"], ours["error"], fmt=".", ms=3, lw=0.8, color=colors[U])
+        left.axhline(ground, color="black", ls="--", lw=0.8)
+        left.annotate(f"$U = {U:g}$", (0.1, ground), (0, 2), textcoords="offset points", fontsize=7)
+        right.plot(theirs["beta"], theirs["above"], ".", ms=2, alpha=0.35, color=colors[U])
+        right.plot(ours["beta"], ours["above"], color=colors[U], label=f"$U = {U:g}$")
+        band = ours["above"] - ours["error"], ours["above"] + ours["error"]
+        right.fill_between(ours["beta"], *band, color=colors[U], alpha=0.25, lw=0)
+    left.set(xlim=(0, 4), ylim=(-22.8, 8.8), xlabel=r"$\beta$", ylabel=r"$\langle \hat{H} \rangle_\beta$")
+    left.legend(loc="upper right", frameon=False)
+    right.axhline(0, color="black", lw=0.8)
+    right.set(xlim=(0, 4), ylim=(-0.45, 0.5), xlabel=r"$\beta$", ylabel="distance from the Lanczos energy")
+    right.plot([], [], ".", ms=3, color="gray", label="paper")
+    right.legend(ncols=2)
+    ng.plotting.savefig(fig, HERE / "fig1c_cooling.pdf", webp=HERE / "cooling.webp")
+
+
+def main(options: SweepOptions) -> None:
+    make_files(FILES, DATA, options, root=HERE / "runs", plot=plot)
 
 
 if __name__ == "__main__":
-    ex.run_cli(Options, main)
+    run_cli(SweepOptions, main)
