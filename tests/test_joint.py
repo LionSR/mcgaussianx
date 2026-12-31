@@ -11,7 +11,7 @@ from gaussianx.operator.local import Diagonal, Hopping, Kinetic, local_value
 from gaussianx.vqs.conditional import Amplitude, Conditional, FermiGibbs, PairTarget, SqueezedTarget
 
 import mcgaussianx as mc
-from mcgaussianx.gauge import SU2, SU3, U1, GaugeBackflow, GaugeLattice, GaugeMatter, KogutSusskind
+from mcgaussianx.gauge import SU2, SU3, U1, GaugeBackflow, GaugeLattice, GaugeMatter, KogutSusskind, Smearing
 from mcgaussianx.gauge.backflow import _small_det
 
 
@@ -139,6 +139,40 @@ def test_moving_fermions_are_a_superposition_of_determinants(group, sites, optio
     expected = sum(phi * jnp.sqrt(norm) * term for phi, term, norm in zip(amplitudes, terms, norms, strict=True))
     expected /= jnp.sqrt(sum(norms) / len(norms))
     np.testing.assert_allclose(psi(sites, amplitudes, **options)[0], expected, atol=1e-10 * abs(expected).max())
+
+
+@pytest.mark.parametrize(("group", "sites"), [(SU2(), (1,)), (SU3(), (1, 6))], ids=["SU2", "SU3"])
+def test_backflow_in_three_dimensions(group, sites):
+    """The norm at fixed links does not change under gauge transformations, and the energy starts at that of the traced state."""
+    lattice, colors = GaugeLattice((2, 2, 2), group=group, staggered=True), group.colors
+    traced = GaugeMatter(lattice, (sites,), degree=3, backflow=Smearing(1, 2)).state(flux=0.4)
+    # The fermions reach every site, so no amplitude vanishes.
+    traced = dataclasses.replace(traced, params=traced.params | {"g": jnp.array([[1.0, 0.7, 0.4, 0.3]])})
+    state = GaugeBackflow(traced.matter, width=4, hops=2, moving=sites[-1:]).state(traced)
+    theta = lattice.random(jax.random.key(3))
+    if len(sites) == 1:
+        n = occupations(lattice.n_sites * colors, colors)
+    else:  # Full sites are singlets, so a gauge transformation does not mix these occupations with others.
+        n = jnp.repeat(occupations(lattice.n_sites, len(sites)), colors, axis=1)
+
+    def norm(state, theta):
+        return jnp.sum(jnp.exp(jax.vmap(lambda n: state.log_probability({"link": theta, "fermion": n}))(n)))
+
+    leaves, tree = jax.tree.flatten(state)
+    keys = jax.random.split(jax.random.key(4), len(leaves))
+    leaves = [v + 0.1 * jax.random.normal(k, v.shape) for v, k in zip(leaves, keys, strict=True)]
+    general = jax.tree.unflatten(tree, leaves)
+    g = group.random(jax.random.key(5), (lattice.n_sites,))
+    i, j = lattice.links.T
+    moved = group.multiply(group.multiply(g[i], theta), group.inverse(g[j]))
+    np.testing.assert_allclose(norm(general, moved), norm(general, theta), rtol=1e-9)
+    if len(sites) == 1:
+        H = KogutSusskind(lattice, *map(jnp.asarray, (0.7, 1.1, 0.8, 0.3)), jnp.zeros(1))
+        x = {"link": jnp.tile(theta, (len(n), 1, 1)), "fermion": n}
+        weight = jnp.exp(jax.vmap(state.log_probability)(x))
+        np.testing.assert_allclose(jnp.log(jnp.sum(weight)), traced.log_probability(theta), atol=1e-12)
+        energy = weight @ local_value(H.sampled(), state, x) / jnp.sum(weight)
+        np.testing.assert_allclose(energy, H.local(traced, theta), rtol=1e-10)
 
 
 def test_hops_of_whole_sites_are_a_sum_of_determinants():

@@ -9,7 +9,7 @@ r"""Monte Carlo for fermions, bosons, spins, gauge fields and mixtures of them.
 - `purity`: $\mathrm{tr}\,\rho^2$ of a density matrix from samples of its diagonal.
 - `renyi_flow`, `log_ratio`: flow of a density matrix to its lowest Rényi-2 free energy, and free-energy differences.
 - `mcgaussianx.unitary`: local operators under a unitary transformation, and their connected states.
-- `mcgaussianx.gauge`: U(1) and SU(2) gauge theory with dynamical fermions in two dimensions.
+- `mcgaussianx.gauge`: U(1) and SU(2) gauge theory with dynamical fermions in two or more dimensions.
 - `mcgaussianx.models`: wavefunctions built on Gaussian states, among them neural ones.
 - `mcgaussianx.netket`: samplers, operators and drivers for NetKet (optional).
 

@@ -8,7 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from gaussianx.operator.local import Kinetic
-from gaussianx.vqs.conditional import Between, Conditional
+from gaussianx.vqs.conditional import Amplitude, Between, Conditional
 from jax import Array
 
 from ..joint import hopping
@@ -89,13 +89,17 @@ class KogutSusskind:
         """
         return 1 / (self.g2 * self.lattice.group.pair_casimir)
 
-    def densities(self, state: Conditional | Between, theta: Array) -> dict[str, Array]:
+    def densities(self, state: Amplitude | Conditional | Between, theta: Array) -> dict[str, Array]:
         """Energy at fixed angles by terms, whose entries sum to `local`.
 
         The entries are complex. For a single state only `electric` has an imaginary part, whose mean is zero.
         `electric` is one number, `magnetic` has one
-        entry per plaquette, `hopping` one per link, `onsite` one per site and `chemical` one per species.
+        entry per plaquette, `hopping` one per link, `onsite` one per site and `chemical` one per species. An `Amplitude`
+        of the links has no fermions, and only the first two.
         """
+        electric = -self.g2 / 2 * laplacian(state, theta, self.lattice)
+        if isinstance(state, Amplitude):
+            return {"electric": electric, "magnetic": self._magnetic(theta)}
         moments = one_body(state, theta)
         i, j = self.lattice.links.T
         U = self.lattice.hops(theta)
@@ -103,20 +107,23 @@ class KogutSusskind:
         # The two directions of a hop are conjugates of each other only if the bra is the ket.
         hops = [U * G[i, :, j, :] + (U.conj() * jnp.matrix_transpose(G[j, :, i, :])) for G in moments]
         return {
-            "electric": -self.g2 / 2 * laplacian(state, theta),
+            "electric": electric,
             "hopping": -self.t * sum(jnp.sum(v, axis=(-2, -1)) for v in hops),
             **self.potential(theta, density),
         }
 
+    def _magnetic(self, theta: Array) -> Array:
+        return self.magnetic * (1 - self.lattice.plaquette_traces(theta).real)
+
     def potential(self, theta: Array, density: Array) -> dict[str, Array]:
         """The terms `magnetic`, `onsite` from the mass, and `chemical`, for a `density` of shape `(species, sites)`."""
         return {
-            "magnetic": self.magnetic * (1 - self.lattice.plaquette_traces(theta).real),
+            "magnetic": self._magnetic(theta),
             "onsite": self.mass * self.lattice.signs * jnp.sum(density, axis=0),
             "chemical": self.mu * jnp.sum(density, axis=1),
         }
 
-    def local(self, state: Conditional | Between, theta: Array) -> Array:
+    def local(self, state: Amplitude | Conditional | Between, theta: Array) -> Array:
         """Local energy at `theta`."""
         return sum(jnp.sum(v) for v in self.densities(state, theta).values())
 

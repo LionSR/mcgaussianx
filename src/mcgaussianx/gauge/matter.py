@@ -14,27 +14,24 @@ from jax import Array
 from .lattice import GaugeLattice
 from .maps import Identity, LinkMap
 
-__all__ = ["BOUND", "GaugeMatter", "GaugeState", "chebyshev", "covariant_orbitals", "orthonormalizer"]
-
-BOUND = 4.0
-"""Bound on the norm of the hopping matrix of a square lattice with unitary links."""
+__all__ = ["GaugeMatter", "GaugeState", "chebyshev", "covariant_orbitals", "orthonormalizer"]
 
 
-def chebyshev(hop: Callable, start: Array, length: int, pick: Callable) -> Array:
-    r"""`pick` of $T_n(h/b)D$ for $n<$ `length`, with the `BOUND` $b\ge\|h\|$.
+def chebyshev(hop: Callable, bound: float, start: Array, length: int, pick: Callable) -> Array:
+    r"""`pick` of $T_n(h/b)D$ for $n<$ `length`, with the `bound` $b\ge\|h\|$.
 
-    `hop` applies $h$ to a matrix, and `start` is $D$.
+    `hop` applies $h$ to a matrix, and `start` is $D$. `GaugeLattice` provides both `hop` and `bound`.
     """
 
     def step(carry, _):
         before, now = carry
-        return (now, 2 / BOUND * hop(now) - before), pick(now)
+        return (now, 2 / bound * hop(now) - before), pick(now)
 
     # T_{-1} = T_1
-    return jax.lax.scan(step, (hop(start) / BOUND, start), length=length)[1]
+    return jax.lax.scan(step, (hop(start) / bound, start), length=length)[1]
 
 
-def covariant_orbitals(coefficients: Array, hop: Callable, start: Array, columns=slice(None)) -> Array:
+def covariant_orbitals(coefficients: Array, hop: Callable, bound: float, start: Array, columns=slice(None)) -> Array:
     r"""Columns of $\sum_nc_nT_n(h/b)D$, not normalized, with the arguments of `chebyshev`.
 
     Every $c_n$ is a number, or an array that broadcasts to $D$ and multiplies it entry by entry.
@@ -47,10 +44,10 @@ def covariant_orbitals(coefficients: Array, hop: Callable, start: Array, columns
     # The sum is formed on the way. Storing all $T_nD$ first takes about twice the time on a GPU.
     def step(carry, c):
         before, now, total = carry
-        new = 2 / BOUND * hop(now) - before
+        new = 2 / bound * hop(now) - before
         return (now, new, total + c * new[:, columns]), None
 
-    first = hop(start) / BOUND
+    first = hop(start) / bound
     return jax.lax.scan(step, (start, first, total + coefficients[1] * first[:, columns]), coefficients[2:])[0][2]
 
 
@@ -63,7 +60,8 @@ def orbitals_from_sites(
     """
     size = lattice.n_sites * lattice.group.colors
     if lattice.sublattices is None:
-        return covariant_orbitals(coefficients, hop, jnp.asarray(np.eye(size)[:, modes], dtype), columns)
+        start = jnp.asarray(np.eye(size)[:, modes], dtype)
+        return covariant_orbitals(coefficients, hop, lattice.bound, start, columns)
     rows = color_columns(lattice.sublattices, lattice.group.colors)
     wanted = np.arange(len(modes))[columns]
     parts, order = [], []
@@ -82,7 +80,7 @@ def orbitals_from_sites(
         now = jnp.asarray(rows[first][:, None] == modes[own], dtype)
         before, sums = None, [term(0, now, first), jnp.zeros((len(rows[0]), len(picked)), dtype)]
         for n in range(1, len(coefficients)):
-            new = hop(now, (first + n - 1) % 2) / BOUND
+            new = hop(now, (first + n - 1) % 2) / lattice.bound
             before, now = now, new if n == 1 else 2 * new - before
             # The barrier keeps XLA from computing the sum again in every entry of the matrices that follow.
             sums[n % 2] = jax.lax.optimization_barrier(sums[n % 2] + term(n, now, (first + n) % 2))
@@ -168,14 +166,16 @@ class GaugeMatter:
     r"""Variational states of the links and fermions on `lattice`.
 
     `occupied` has one tuple of sites per species: the sites that are full, with every color, at strong
-    coupling. For U(1) they also fix the static charges; for SU(2) and SU(3) a full site is a singlet, and there are none. `degree` is that of the polynomial $g$. The function of the loops is
+    coupling. For U(1) they also fix the static charges; for SU(2) and SU(3) a full site is a singlet, and there are none.
+    Without species, `()`, this is a pure gauge theory, and its state is $\Psi_G$, an `Amplitude`. `degree` is that of the polynomial $g$. The function of the loops is
 
     $$
     \ln\Psi_G=-\tfrac12\sum_{pp'}\big(\alpha_{pp'}b_pb_{p'}+\alpha'_{pp'}b'_pb'_{p'}\big)
     +\beta\cdot(b,b')_{p,\mathrm{lines}},
     $$
 
-    with $b+ib'$ from `plaquette_traces` and `line_traces`. For SU(2) $b'=0$. On a periodic lattice $\alpha$ depends only on the displacement between the plaquettes, up to its sign.
+    with $b+ib'$ from `plaquette_traces` and `line_traces`. For SU(2) $b'=0$. On a periodic lattice $\alpha$ depends only on the planes of the plaquettes and
+    their displacement, up to an exchange of the two.
 
     Every species is a determinant at fixed angles. Two species that occupy opposite sublattices form a
     Neel state at strong coupling and miss its spin fluctuations; there the energy is well above the exact one.
@@ -209,10 +209,17 @@ class GaugeMatter:
         if not self.lattice.periodic:
             low, high = np.sort(np.indices((n, n)), axis=0)
             return low * n + high
-        x = np.stack(np.unravel_index(np.arange(n), self.lattice.shape))
-        size = np.array(self.lattice.shape)[:, None, None]
-        there, back = (x[:, :, None] - x[:, None]) % size, (x[:, None] - x[:, :, None]) % size
-        return np.minimum(*(np.ravel_multi_index(tuple(d), self.lattice.shape) for d in (there, back)))
+        plane, *x = np.unravel_index(np.arange(n), (len(self.lattice.planes), *self.lattice.shape))
+        x = np.stack(x)
+        return self._pair(plane[:, None], plane, x[:, :, None] - x[:, None])
+
+    def _pair(self, p: np.ndarray, q: np.ndarray, d: np.ndarray) -> np.ndarray:
+        """Number of the parameter for plaquettes in the planes `p` and `q`, the first displaced by `d` from the second."""
+        planes, shape = len(self.lattice.planes), self.lattice.shape
+        there, back = (np.ravel_multi_index(tuple(v), shape, mode="wrap") for v in (d, -d))
+        return np.minimum(
+            (p * planes + q) * self.lattice.n_sites + there, (q * planes + p) * self.lattice.n_sites + back
+        )
 
     def log_loops(self, params: dict, theta: Array) -> Array:
         r"""$\ln\Psi_G(\theta)$, real for real parameters."""
@@ -236,11 +243,13 @@ class GaugeMatter:
         new, old = np.array(self.lattice.shape), np.array(smaller.lattice.shape)
         if np.any(new < old):
             raise ValueError("The lattice of `smaller` must fit into this one.")
-        d = np.stack(np.unravel_index(np.arange(new.prod()), new), -1)
+        planes = len(self.lattice.planes)
+        first, second, *d = np.unravel_index(np.arange(planes**2 * new.prod()), (planes, planes, *new))
+        d = np.stack(d, -1)
         d = np.minimum(d, new - d) * np.where(d <= new // 2, 1, -1)
         kept = np.all(2 * abs(d) <= old, axis=1)
         shared = np.sum((2 * abs(d) == old) & (new > old), axis=1)
-        source = smaller._pairs[0, np.ravel_multi_index((d % old).T, old)]
+        source = smaller._pair(first, second, d.T)
 
         def part(p):
             pair = jnp.where(kept, p["pair"][source] / 2.0**shared, 0)
@@ -279,22 +288,27 @@ class GaugeMatter:
 
     def state(
         self, *, hopping: float = 0.2, flux: float = 0.0, cant: float = 0.0, key: Array | None = None
-    ) -> Conditional:
-        r"""A state near strong coupling: $g(h)=1+$ `hopping` $h/4$, and $\beta=$ `flux` for $b_p$.
+    ) -> GaugeState | Amplitude:
+        r"""A state near strong coupling: $g(h)=1+$ `hopping` $h/b$ with the bound $b$ of the lattice, and $\beta=$ `flux` for $b_p$.
 
         `cant` is the first value of $\pi/4-\varphi$ for a `canted` state. `key` draws the first parameters of the maps of the links, which start as the identity.
         """
         keys = jax.random.split(jax.random.key(0) if key is None else key)
-        species, n = len(self.occupied), len(self.lattice.plaquettes)
-        pair = jnp.zeros(n if self.lattice.periodic else n**2)
+        lattice, species = self.lattice, len(self.occupied)
+        pair = jnp.zeros(
+            len(lattice.planes) ** 2 * lattice.n_sites if lattice.periodic else len(lattice.plaquettes) ** 2
+        )
         real = {
             "pair": pair,
             "plaquette": jnp.asarray(float(flux)),
-            "line": jnp.zeros(2 if self.lattice.periodic else 0),
+            "line": jnp.zeros(lattice.dimension if lattice.periodic else 0),
         }
         loops = {"real": real}
-        if self.lattice.group.complex_traces:
+        if lattice.group.complex_traces:
             loops["imag"] = jax.tree.map(jnp.zeros_like, real)
+        control = Amplitude({"loops": loops, "links": self.dressing.init(keys[0], lattice)}, self.log_loops)
+        if not species:
+            return control
         coefficients = jnp.zeros((species, self.degree + 1)).at[:, 0].set(1.0)
         if self.degree:
             coefficients = coefficients.at[:, 1].set(hopping)
@@ -303,6 +317,5 @@ class GaugeMatter:
             mixing = jnp.array([[jnp.cos(angle), jnp.cos(angle)], [jnp.sin(angle), -jnp.sin(angle)]])
             coefficients = mixing[:, :, None] * coefficients
         target = Product((SlaterTarget(),) * (1 if self.canted else species))
-        control = {"loops": loops, "links": self.dressing.init(keys[0], self.lattice)}
-        params = {"g": coefficients, "links": self.backflow.init(keys[1], self.lattice)}
-        return GaugeState(Amplitude(control, self.log_loops), target, params, self.orbitals, self)
+        params = {"g": coefficients, "links": self.backflow.init(keys[1], lattice)}
+        return GaugeState(control, target, params, self.orbitals, self)

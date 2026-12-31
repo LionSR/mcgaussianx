@@ -2,12 +2,13 @@ r"""SU(2) or SU(3) gauge theory with one species of staggered fermions on the li
 
 The Hamiltonian of the paper has the hopping amplitude t/2 with staggered signs and the magnetic energy
 lambda sum (1 - cos B_p), where cos B_p is the real part of the trace of a plaquette divided by the number of colors.
-Energies are per site.
+Energies are per site. With `--dimension 3` the lattice is cubic, and with `--pure` there are no fermions.
 
     python su2_matter.py run --g2 2.828427 --L 8      # about two minutes on an A100
     python su2_matter.py run --g2 2.828427 --L 2 --backflow    # fermions sampled, not in the paper
     python su2_matter.py run --g2 2.828427 --L 8 --maps --backflow --smaller 4 --single
     python su2_matter.py run --g2 4 --L 4 --colors 3 --maps --backflow --single --baryons 1
+    python su2_matter.py run --g2 2 --L 4 --dimension 3 --pure --maps
     python su2_matter.py collect data
 """
 
@@ -171,7 +172,7 @@ def sample_fermions(args, lattice, H, traced, links, start=None):
     chains = sampler.warmup(joint, sampler.init(jax.random.key(args.seed), joint, first), args.warmup)
     history, key = [], jax.random.key(args.seed + 1)
     if starts:
-        solved = comb(args.L**2 // 2, args.baryons) if args.moving else 1
+        solved = comb(lattice.n_sites // 2, args.baryons) if args.moving else 1
         joint, chains = lowest_superposition(args, joint, terms, sampler, chains.x, jax.random.fold_in(key, 0), solved)
     steps = (args.backflow_steps if start is None else args.large_steps) // 3
     block = args.refresh or max(steps, 1)
@@ -218,19 +219,25 @@ def sample_fermions(args, lattice, H, traced, links, start=None):
 
 def problem(args):
     """The lattice, the Hamiltonian and the first state."""
-    lattice = GaugeLattice((args.L, args.L), group={2: SU2, 3: SU3}[args.colors](), staggered=True)
+    lattice = GaugeLattice(
+        (args.L,) * getattr(args, "dimension", 2), group={2: SU2, 3: SU3}[args.colors](), staggered=True
+    )
     magnetic = getattr(args, "lam", 4 / args.g2)  # `phase_diagram.py` sets it independently
     odd = np.flatnonzero(lattice.signs < 0)
     # Every baryon fills another site, and these are as far apart as possible.
     even = np.flatnonzero(lattice.signs > 0)
     added = [even[k * len(even) // max(args.baryons, 1)] for k in range(args.baryons)]
     occupied = tuple(sorted(int(x) for x in (*odd, *added)))
-    H = KogutSusskind(lattice, *(jnp.asarray(v) for v in (args.g2, magnetic, args.t / 2, args.mass)), jnp.zeros(1))
+    species = () if getattr(args, "pure", False) else (occupied,)
+    couplings = (jnp.asarray(v) for v in (args.g2, magnetic, args.t / 2, args.mass))
+    H = KogutSusskind(lattice, *couplings, jnp.zeros(len(species)))
     if args.fermion_electric != 1:
         fields = (lattice, H.g2, H.magnetic, H.t, H.mass, H.mu)
         H = ScaledElectric(*fields, jnp.asarray(args.fermion_electric))
-    maps = {"backflow": Smearing(1, 4), "dressing": Smearing(1, 4)} if args.maps else {}
-    state = GaugeMatter(lattice, (occupied,), args.degree, **maps).state(
+    maps = {"dressing": Smearing(1, 4)} if args.maps else {}
+    if args.maps and species:
+        maps["backflow"] = Smearing(1, 4)
+    state = GaugeMatter(lattice, species, args.degree, **maps).state(
         hopping=args.t, flux=0.8 * min(1.0, magnetic / args.g2)
     )
     return lattice, H, state
@@ -255,10 +262,13 @@ def trace_fermions(args, lattice, H, state):
 
     if args.smaller:  # the state comes from a smaller lattice
         return state, sampler, None, [], mixed
+    if not args.steps:  # the fermions are sampled from the start
+        return state, sampler, start(state, 0, args.warmup), [], mixed
 
     history = []
     for stage, (step, shift) in enumerate(((0.05, 1e-2), (0.1, 1e-2), (0.1, 1e-2), (0.03, 1e-3))):
         chains = start(state, stage, args.warmup)
+        shift = max(shift, args.shift)
         optimizer = optax.sgd(min(step, 0.8 * float(H.longest_step)))
         state, chains, h = mc.minimize(
             state,
@@ -274,6 +284,7 @@ def trace_fermions(args, lattice, H, state):
             chunk=args.chunk,
         )
         history.append(np.asarray(h.value))
+        print(f"traced {history[-1][-10:].mean() / lattice.n_sites:.5f}", flush=True)
     return state, sampler, start(state, len(history), 2 * args.warmup), history, mixed
 
 
@@ -305,7 +316,8 @@ def run(args) -> None:
         def observe(state, links):
             terms = {k: jnp.sum(v) for k, v in H.densities(state, links).items() if k != "chemical"}
             total = sum(terms.values())
-            slope = jax.grad(lambda s: state.control.log_psi(state.control.params, lattice.group.displace(links, s)))
+            gauge = state if args.pure else state.control
+            slope = jax.grad(lambda s: gauge.log_psi(gauge.params, lattice.group.displace(links, s)))
             electric = args.g2 / 2 * jnp.sum(slope(jnp.zeros((lattice.n_links, lattice.group.dimension))) ** 2)
             return {
                 **{k: v.real / lattice.n_sites for k, v in terms.items()},
@@ -319,8 +331,10 @@ def run(args) -> None:
     values = {k: np.asarray(v, float) for k, v in values.items()}
     if not args.backflow:
         # The released data of the paper contain only this sum.
-        values["fermions"] = values["hopping"] + values["onsite"]
+        values["fermions"] = 0 * values["energy"] if args.pure else values["hopping"] + values["onsite"]
     row = {
+        "dimension": args.dimension,
+        "pure": args.pure,
         "L": args.L,
         "g2": args.g2,
         "t": args.t,
@@ -360,7 +374,9 @@ def run(args) -> None:
     row["seconds"] = round(time.perf_counter() - clock, 1)
     args.out.mkdir(parents=True, exist_ok=True)
     kind = (
-        f"_su{args.colors}" * (args.colors != 2)
+        f"_d{args.dimension}" * (args.dimension != 2)
+        + "_pure" * args.pure
+        + f"_su{args.colors}" * (args.colors != 2)
         + f"_b{args.baryons}" * bool(args.baryons)
         + "_maps" * args.maps
         + "_backflow" * args.backflow
@@ -383,6 +399,8 @@ def collect(args) -> None:
     """Write `results.csv`, with the released value of the paper after every quantity that has one."""
     key = lambda r: (
         int(r["L"]),
+        int(r.get("dimension", 2)),
+        bool(r.get("pure", False)),
         int(r.get("colors", 2)),
         int(r.get("baryons", 0)),
         r.get("charges", ""),
@@ -395,6 +413,8 @@ def collect(args) -> None:
     }
     compared = ("energy", "fermions", "electric_of_links", "magnetic", "cos")
     names = [
+        "dimension",
+        "pure",
         "colors",
         "baryons",
         "L",
@@ -429,6 +449,7 @@ def collect(args) -> None:
         "electric",
     ]
     absent = {"fermion_electric": 1.0, "backflow": False, "backflow_steps": 0, "colors": 2, "baryons": 0}
+    absent |= {"dimension": 2, "pure": False}
     absent |= {"charges": "", "determinants": 1, "string": False}
     absent |= {
         "width": 16,
@@ -447,6 +468,8 @@ def collect(args) -> None:
     for r in sorted(
         rows,
         key=lambda r: (
+            r["dimension"],
+            r["pure"],
             r["colors"],
             r["baryons"],
             r["L"],
@@ -491,6 +514,8 @@ if __name__ == "__main__":
     )
     r.add_argument("--colors", type=int, choices=(2, 3), default=2)
     r.add_argument("--L", type=int, default=4)
+    r.add_argument("--dimension", type=int, choices=(2, 3), default=2, help="number of dimensions of space")
+    r.add_argument("--pure", action="store_true", help="no fermions")
     r.add_argument("--degree", type=int, default=6, help="degree of the polynomial of the hopping matrix")
     r.add_argument("--maps", action="store_true", help="add gauge-equivariant maps of the links")
     r.add_argument("--backflow", action="store_true", help="orbitals that depend on the occupations")
@@ -498,7 +523,7 @@ if __name__ == "__main__":
     r.add_argument(
         "--momentum", type=float, default=0.0, help="with --backflow, momentum; 0.9 needs --shift 0.01 to be stable"
     )
-    r.add_argument("--shift", type=float, default=0.0, help="with --backflow, smallest regularization of the metric")
+    r.add_argument("--shift", type=float, default=0.0, help="smallest regularization of the metric")
     r.add_argument(
         "--refresh", type=int, default=0, help="with --backflow, steps after which 1/8 of the chains start at random"
     )
@@ -532,7 +557,13 @@ if __name__ == "__main__":
     )
     r.add_argument("--chains", type=int, default=512)
     r.add_argument("--warmup", type=int, default=200)
-    r.add_argument("--steps", type=int, default=200)
+    r.add_argument(
+        "--steps",
+        type=int,
+        default=200,
+        help="steps with traced fermions, whose metric needs much memory with --maps in three dimensions; "
+        "0 with --backflow samples them from the start",
+    )
     r.add_argument("--draws", type=int, default=8)
     r.add_argument("--chunk", type=int, default=128)
     r.add_argument("--seed", type=int, default=0)
@@ -542,8 +573,8 @@ if __name__ == "__main__":
     c.add_argument("data", type=Path)
     c.set_defaults(call=collect)
     args = parser.parse_args()
-    if args.call is run and (args.smaller or args.refresh or args.momentum or args.shift) and not args.backflow:
-        parser.error("--smaller, --refresh, --momentum and --shift need --backflow")
+    if args.call is run and (args.smaller or args.refresh or args.momentum) and not args.backflow:
+        parser.error("--smaller, --refresh and --momentum need --backflow")
     if args.call is run and args.charges and not args.backflow:
         parser.error("--charges needs --backflow")
     if args.call is run and args.string and not args.charges:
@@ -554,5 +585,9 @@ if __name__ == "__main__":
         parser.error("--starts needs --backflow, and does not work with --smaller or --charges")
     if args.call is run and args.hops and (not args.backflow or args.starts or args.charges):
         parser.error("--hops needs --backflow, and does not work with --starts or --charges")
+    if args.call is run and not (args.steps >= 4 or (args.steps == 0 and args.backflow)):
+        parser.error("--steps is at least 4, or 0 with --backflow")
+    if args.call is run and args.pure and (args.backflow or args.baryons):
+        parser.error("--pure does not work with --backflow or --baryons")
     with jax.enable_x64():
         args.call(args)

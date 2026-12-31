@@ -153,8 +153,8 @@ def test_plaquette_without_fermions(group, move):
     lattice, g2, magnetic = GaugeLattice((2, 2), periodic=False, group=group), 1.0, 2.0
     casimir, trace = characters(group)
     exact = np.linalg.eigvalsh(np.diag(2 * g2 * casimir + magnetic) - magnetic * trace)[0]
-    state = GaugeMatter(lattice, ((1, 2),), degree=0).state()
-    H = KogutSusskind(lattice, *(jnp.asarray(v) for v in (g2, magnetic, 0.0, 0.0)), jnp.zeros(1))
+    state = GaugeMatter(lattice, ()).state()
+    H = KogutSusskind(lattice, *(jnp.asarray(v) for v in (g2, magnetic, 0.0, 0.0)), jnp.zeros(0))
     sampler = mc.Metropolis([mc.Block(move, repeat=16)])
     chains = sampler.warmup(
         state, sampler.init(jax.random.key(0), state, lattice.random(jax.random.key(1), (256,))), 100
@@ -165,8 +165,9 @@ def test_plaquette_without_fermions(group, move):
     assert abs(history.value[-40:].mean() / exact - 1) < 0.005
 
 
-def test_su2_gauge_invariance_on_a_torus():
-    lattice = GaugeLattice((4, 2), group=SU2())
+@pytest.mark.parametrize("shape", [(4, 2), (2, 2, 2)], ids=["2D", "3D"])
+def test_su2_gauge_invariance_on_a_torus(shape):
+    lattice = GaugeLattice(shape, group=SU2())
     state = GaugeMatter(lattice, ((1, 2, 5, 6), (1, 2)), degree=3).state(hopping=0.4, flux=0.3)
     H = KogutSusskind(lattice, *(jnp.asarray(v) for v in (0.7, 1.1, 1.0, 0.2)), jnp.array([0.1, -0.1]))
     links = lattice.random(jax.random.key(0))
@@ -179,9 +180,10 @@ def test_su2_gauge_invariance_on_a_torus():
     np.testing.assert_allclose(state.log_probability(moved), state.log_probability(links), atol=1e-10)
 
 
+@pytest.mark.parametrize("shape", [(4, 2), (2, 2, 2)], ids=["2D", "3D"])
 @pytest.mark.parametrize("group", [U1(), SU2(), SU3()], ids=["U1", "SU2", "SU3"])
-def test_smeared_links_keep_the_gauge_symmetry(group):
-    lattice = GaugeLattice((4, 2), group=group, staggered=group == SU3())
+def test_smeared_links_keep_the_gauge_symmetry(group, shape):
+    lattice = GaugeLattice(shape, group=group, staggered=group == SU3())
     matter = GaugeMatter(lattice, ((1, 2, 5, 6),), degree=3, backflow=Smearing(2, 3), dressing=Smearing(1, 2))
     state = matter.state(hopping=0.6, flux=0.3, key=jax.random.key(1))
     leaves, tree = jax.tree.flatten(state)
@@ -246,13 +248,15 @@ def test_moves_between_flux_sectors():
     assert abs(cold.mean - hot.mean) < 4 * np.hypot(cold.error, hot.error)
 
 
-@pytest.mark.parametrize("canted", [False, True])
-@pytest.mark.parametrize("group", [U1(), SU2(), SU3()], ids=["U1", "SU2", "SU3"])
-def test_electric_energy_with_and_without_low_rank(group, canted):
+@pytest.mark.parametrize(
+    ("group", "canted", "shape"),
+    [*itertools.product((U1(), SU2(), SU3()), (False, True), [(2, 4)]), (SU2(), False, (2, 2, 2))],
+)
+def test_electric_energy_with_and_without_low_rank(group, canted, shape):
     """The formula for one moving block agrees with derivatives of all orbitals, for two different states."""
     from mcgaussianx.gauge import electric
 
-    lattice = GaugeLattice((2, 4), group=group, staggered=group == SU3())
+    lattice = GaugeLattice(shape, group=group, staggered=group == SU3())
     odd, even = (tuple(int(x) for x in np.flatnonzero(lattice.signs == s)) for s in (-1, 1))
     matter = GaugeMatter(lattice, (odd, even), degree=5, canted=canted)
     keys = jax.random.split(jax.random.key(3))
@@ -311,24 +315,26 @@ def test_correlations_against_all_occupations():
     np.testing.assert_allclose(hop.ravel(), H.densities(state, theta)["hopping"].real, atol=1e-12)
 
 
+@pytest.mark.parametrize("dimension", [2, 3])
 @pytest.mark.parametrize("group", [U1(), SU2()], ids=["U1", "SU2"])
-def test_a_periodic_configuration_has_the_same_couplings_on_a_larger_lattice(group):
-    """Links repeated in both directions see every coupling as often per plaquette as on the smaller lattice."""
-    small, large = (GaugeMatter(GaugeLattice((n, n), group=group), ((0,),), 0) for n in (4, 8))
+def test_a_periodic_configuration_has_the_same_couplings_on_a_larger_lattice(group, dimension):
+    """Links repeated along every axis see every coupling as often per plaquette as on the smaller lattice."""
+    small, large = (GaugeMatter(GaugeLattice((n,) * dimension, group=group), ((0,),), 0) for n in (4, 8))
     params = small.state(flux=0.3).control.params
     key = jax.random.key(1)
     params["loops"] = jax.tree.map(lambda v: jax.random.normal(key, v.shape), params["loops"])
     params["loops"] = {k: p | {"line": 0 * p["line"]} for k, p in params["loops"].items()}
     links = small.lattice.random(key)
-    grid = links.reshape(2, 4, 4, *group.link_shape)
-    repeated = jnp.tile(grid, (1, 2, 2) + (1,) * len(group.link_shape)).reshape(-1, *group.link_shape)
+    grid = links.reshape(dimension, *small.lattice.shape, *group.link_shape)
+    repeated = jnp.tile(grid, (1, *(2,) * dimension) + (1,) * len(group.link_shape)).reshape(-1, *group.link_shape)
     value = large.log_loops(large.enlarged(params, small), repeated)
-    np.testing.assert_allclose(value, 4 * small.log_loops(params, links), rtol=1e-12)
+    np.testing.assert_allclose(value, 2**dimension * small.log_loops(params, links), rtol=1e-12)
 
 
+@pytest.mark.parametrize("shape", [(4, 2), (4, 2, 3)], ids=["2D", "3D"])
 @pytest.mark.parametrize("group", [U1(), SU2()], ids=["U1", "SU2"])
-def test_uniform_flux(group):
-    lattice = GaugeLattice((4, 2), group=group)
+def test_uniform_flux(group, shape):
+    lattice = GaugeLattice(shape, group=group)
     for sign in (1, -1):
         np.testing.assert_allclose(lattice.plaquette_traces(lattice.uniform(sign)), sign, atol=1e-12)
 
@@ -342,17 +348,18 @@ def test_staggered_signs_are_a_uniform_flux():
     np.testing.assert_allclose(staggered.hopping(links), plain.hopping(flux), atol=1e-12)
 
 
-def test_the_center_of_su3():
-    """Every combination of the two closed lines is reached, and no plaquette changes."""
-    lattice = GaugeLattice((4, 2), group=SU3())
+@pytest.mark.parametrize("shape", [(4, 2), (2, 2, 2)], ids=["2D", "3D"])
+def test_the_center_of_su3(shape):
+    """Every combination of the closed lines is reached, and no plaquette changes."""
+    lattice = GaugeLattice(shape, group=SU3())
     links = lattice.random(jax.random.key(1))
-    draws = jax.vmap(lambda k: twist(lattice).propose(k, links, 1.0, None)[0])(jax.random.split(jax.random.key(2), 128))
+    draws = jax.vmap(lambda k: twist(lattice).propose(k, links, 1.0, None)[0])(jax.random.split(jax.random.key(2), 256))
     plaquettes = lattice.plaquette_traces(links)
-    np.testing.assert_allclose(jax.vmap(lattice.plaquette_traces)(draws), jnp.tile(plaquettes, (128, 1)), atol=1e-12)
+    np.testing.assert_allclose(jax.vmap(lattice.plaquette_traces)(draws), jnp.tile(plaquettes, (256, 1)), atol=1e-12)
     ratio = jax.vmap(lattice.line_traces)(draws) / lattice.line_traces(links)
     k = np.angle(ratio) * 3 / (2 * np.pi)
     np.testing.assert_allclose(k, np.round(k), atol=1e-10)
-    assert len({tuple(r) for r in np.round(k).astype(int) % 3}) == 9
+    assert len({tuple(r) for r in np.round(k).astype(int) % 3}) == 3 ** len(shape)
 
 
 def test_orbitals_and_determinant_with_fewer_operations():
@@ -366,7 +373,7 @@ def test_orbitals_and_determinant_with_fewer_operations():
         n = len(np.arange(len(modes))[columns])
         for shape in ((5,), (5, 1, n), (5, size, n)):
             c = jax.random.normal(key, shape)
-            expected = covariant_orbitals(c, hop, jnp.eye(size, dtype=complex)[:, modes], columns)
+            expected = covariant_orbitals(c, hop, lattice.bound, jnp.eye(size, dtype=complex)[:, modes], columns)
             np.testing.assert_allclose(
                 orbitals_from_sites(c, hop, lattice, modes, complex, columns), expected, atol=1e-12
             )

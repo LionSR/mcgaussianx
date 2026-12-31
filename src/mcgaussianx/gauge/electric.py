@@ -7,20 +7,21 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from gaussianx.geometry import forward_laplacian
-from gaussianx.vqs.conditional import Between
+from gaussianx.vqs.conditional import Amplitude, Between
 from jax import Array
 
+from .lattice import GaugeLattice
 from .maps import Identity
-from .matter import BOUND, GaugeState, chebyshev, orthonormalizer
+from .matter import GaugeState, chebyshev, orthonormalizer
 
 __all__ = ["laplacian"]
 
 
-def laplacian(state: GaugeState | Between, theta: Array) -> Array:
+def laplacian(state: Amplitude | GaugeState | Between, theta: Array, lattice: GaugeLattice) -> Array:
     r"""$\langle\Psi'(\theta)|\sum_s\partial_s^2\Psi(y(s))\rangle/\langle\Psi'(\theta)|\Psi(\theta)\rangle$ at $s=0$.
 
     The displacements $s$ of the links along the group, `group.displace`, start at $y(0)=\theta$. The bra $\Psi'$
-    is the state itself, or that of a `Between`.
+    is the state itself, or that of a `Between`. An `Amplitude` is a function of the links without fermions.
 
     $F(y)$ are the orbitals of `GaugeMatter.frames`. The orbitals $\tilde W(y)=F(y)R$ keep the normalization $R$ of
     $y=\theta$, where $\tilde W=W$ is orthonormal, and $W'$ are the orbitals of the bra. The logarithm of the overlap is
@@ -31,15 +32,17 @@ def laplacian(state: GaugeState | Between, theta: Array) -> Array:
     second derivative plus the square of the first.
     """
     bra, ket = (state.bra, state.ket) if isinstance(state, Between) else (state, state)
-    group = ket.matter.lattice.group
-    shape = ket.matter.lattice.n_links, group.dimension
+    group = lattice.group
+    shape = lattice.n_links, group.dimension
     size = shape[0] * shape[1]
-    loops = lambda s: ket.control.log_psi(ket.control.params, group.displace(theta, s.reshape(shape)))
+    links = ket if isinstance(ket, Amplitude) else ket.control
+    loops = lambda s: links.log_psi(links.params, group.displace(theta, s.reshape(shape)))
     _, first, second = forward_laplacian(loops, jnp.zeros(size, theta.dtype), jnp.ones(size, theta.dtype))
-    # Without a map, one link changes one block of the hopping matrix, and the derivatives have low rank.
-    fermions = _local if isinstance(ket.matter.backflow, Identity) else _dense
-    for one, two in fermions(bra, ket, theta):
-        first, second = first + one, second + two
+    if not isinstance(ket, Amplitude):
+        # Without a map, one link changes one block of the hopping matrix, and the derivatives have low rank.
+        fermions = _local if isinstance(ket.matter.backflow, Identity) else _dense
+        for one, two in fermions(bra, ket, theta):
+            first, second = first + one, second + two
     return second + jnp.sum(first**2)
 
 
@@ -105,7 +108,7 @@ def _local(bra: GaugeState, ket: GaugeState, theta: Array) -> list[tuple[Array, 
     links, size = len(ends), ket.params["g"].shape[-1]
     order = size - 1
     signs = jnp.asarray(lattice.signs_of_hops, theta.dtype)[:, None, None, None]
-    slope, curvature = (v * signs for v in _hopping_derivatives(group, theta))
+    slope, curvature = (v * signs for v in _hopping_derivatives(lattice, theta))
     hop = lattice.hop(theta)
 
     def at_ends(v):
@@ -117,10 +120,10 @@ def _local(bra: GaugeState, ket: GaugeState, theta: Array) -> list[tuple[Array, 
 
     def powers(matrices):
         """$T_p$ applied to every matrix, at the ends of the links."""
-        return jnp.concatenate([chebyshev(hop, v, size, at_ends) for v in matrices])
+        return jnp.concatenate([chebyshev(hop, lattice.bound, v, size, at_ends) for v in matrices])
 
     identity = jnp.eye(sites * colors, dtype=slope.dtype)
-    T = chebyshev(hop, identity, 2 * order + 1, between_ends)
+    T = chebyshev(hop, lattice.bound, identity, 2 * order + 1, between_ends)
     p, q = np.indices((order + 1, order + 1))
     products = (T[p + q] + T[abs(p - q)]) / 2  # T_p T_q
     T = T[: order + 1]
@@ -164,12 +167,13 @@ def _local(bra: GaugeState, ket: GaugeState, theta: Array) -> list[tuple[Array, 
     return values
 
 
-def _hopping_derivatives(group, theta: Array) -> tuple[Array, Array]:
-    """First and second derivatives of `h / BOUND` between the two sites of every link, along the group."""
+def _hopping_derivatives(lattice: GaugeLattice, theta: Array) -> tuple[Array, Array]:
+    """First and second derivatives of `h / lattice.bound` between the two sites of every link, along the group."""
+    group = lattice.group
     origin = jnp.zeros((group.dimension,), theta.dtype)
 
     def blocks(link):
-        U = lambda s: group.matrix(group.displace(link, s)) / BOUND
+        U = lambda s: group.matrix(group.displace(link, s)) / lattice.bound
         first, second = jax.vmap(lambda v: _two_derivatives(U, origin, v))(jnp.eye(origin.size, dtype=origin.dtype))
         zero = jnp.zeros_like(first)
         return [jnp.block([[zero, k], [jnp.matrix_transpose(k.conj()), zero]]) for k in (first, second)]
