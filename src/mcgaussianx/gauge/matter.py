@@ -137,6 +137,76 @@ def log_det(gram: Array) -> Array:
     return jnp.where(phase == 0, jnp.nan, log)
 
 
+def _polynomial(coefficients: Array, x: Array) -> Array:
+    """The polynomial with these coefficients, that of the constant first."""
+    return jnp.polyval(coefficients[::-1], x)
+
+
+def _divided_difference(coefficients: Array, x: Array, y: Array) -> Array:
+    """$(q(x)-q(y))/(x-y)$ of the polynomial with these coefficients, without a division."""
+    total = 0
+    for n in range(1, len(coefficients)):
+        total += coefficients[n] * sum(x**k * y ** (n - 1 - k) for k in range(n))
+    return total
+
+
+def _log_det_of_sublattice(g: Array, hop: Callable, lattice: GaugeLattice, side: int, extra: np.ndarray) -> Array:
+    r"""$\ln\det F^\dagger F$ with $F=p(H)D$, where $D$ fills the sublattice $A$ and the modes `extra` of the other one.
+
+    The first and second derivatives at the given links are correct, and higher ones are wrong. $H=h/b$ joins only sites of
+    different sublattices. With its block $h_A$ from the other sublattice to $A$ and $K=h_Ah_A^\dagger$, the part of
+    $F^\dagger F$ on $A$ is a polynomial $q(K)$. In the eigenbasis of $K_0$ at the given links, with eigenvalues $\lambda_i$,
+    $K=K_0+E$ and $f=q'/q$,
+
+    $$
+    \ln\det q(K)=\sum_i\ln q(\lambda_i)+\sum_if(\lambda_i)E_{ii}+\frac12\sum_{ij}\frac{f(\lambda_i)-f(\lambda_j)}{\lambda_i-\lambda_j}|E_{ij}|^2+\dots
+    $$
+
+    One diagonalization and two products of matrices per direction replace the orbitals and their overlaps.
+
+    The other columns $D_b$ multiply this by $\det S$ with the Schur complement $S$ of $q(K)$. With the constant matrix
+    $C=D_b-D_AY$, where $Y$ makes $r=D_A^\dagger p(H)^2C$ vanish at the given links, it is
+    $S=(p(H)C)^\dagger p(H)C-r^\dagger q(K_0)^{-1}r$ up to second order.
+    """
+    colors, size = lattice.group.colors, len(g)
+    to_powers = np.zeros((size, size))
+    for n, row in enumerate(np.eye(size)):
+        to_powers[n, : n + 1] = np.polynomial.chebyshev.cheb2poly(row[: n + 1])
+    powers = g @ jnp.asarray(to_powers, g.dtype)
+    # p(H)^2 on one sublattice is even(K)^2 + K odd(K)^2.
+    m, n = np.indices((size, size))
+    same = (m + n) % 2 == 0
+    q = jnp.zeros(size, g.dtype).at[(m + n)[same] // 2].add(jnp.outer(powers, powers)[same])
+    slope = q[1:] * np.arange(1, size)
+
+    dtype = jnp.result_type(g, 1j)
+    # Without the barrier XLA computes the links again inside the products, which takes more time than all of the rest.
+    h = jax.lax.optimization_barrier(hop(jnp.eye(lattice.n_sites // 2 * colors, dtype=dtype), 1 - side)) / lattice.bound
+    fixed = jax.lax.stop_gradient(h)
+    values, V = jnp.linalg.eigh(fixed @ fixed.conj().T)
+    change = V.conj().T @ (h - fixed)
+    half = change @ (fixed.conj().T @ V)
+    E = half + half.conj().T
+    square = lambda z: z.real**2 + z.imag**2
+    x, y = values[:, None], values[None]
+    qs, slopes = _polynomial(q, values), _polynomial(slope, values)
+    curvature = _divided_difference(slope, x, y) * qs - slopes * _divided_difference(q, x, y)
+    f = slopes / qs
+    log = jnp.sum(jnp.log(qs)) + 2 * jnp.sum(f * jnp.diagonal(half).real)
+    log += jnp.sum(f[:, None] * square(change)) + jnp.sum(curvature / (qs[:, None] * qs) * square(E)) / 2
+    if not len(extra):
+        return log
+
+    modes = color_columns(lattice.sublattices[side], colors)
+    apply = lambda v: covariant_orbitals(g, hop, lattice.bound, v)
+    inverse = lambda v: V @ ((V.conj().T @ v) / jax.lax.stop_gradient(qs)[:, None])
+    start = jnp.zeros((lattice.n_sites * colors, len(extra)), dtype).at[extra, np.arange(len(extra))].set(1)
+    Y = jax.lax.stop_gradient(inverse(apply(apply(start))[modes]))
+    F = apply(start.at[modes].set(-Y))
+    r = apply(F)[modes]
+    return log + log_det(F.conj().T @ F - r.conj().T @ inverse(r))
+
+
 def color_columns(sites, colors: int) -> np.ndarray:
     """Numbers of all colors of `sites`, along the last axis."""
     sites = np.asarray(sites, int)
@@ -271,8 +341,10 @@ class GaugeMatter:
 
     def frames(self, params: dict, theta: Array) -> tuple[Array, ...]:
         """Occupied orbitals of every determinant, not normalized. The rows are ordered by species, sites, colors."""
-        hop = self.lattice.hop(self.backflow(params["links"], self.lattice, theta))
-        dtype = jnp.result_type(theta, 1j)
+        return self._frames(params, self.lattice.hop(self.backflow(params["links"], self.lattice, theta)))
+
+    def _frames(self, params: dict, hop: Callable) -> tuple[Array, ...]:
+        dtype = jnp.result_type(params["g"], 1j)
 
         def orbitals(g, D):
             return orbitals_from_sites(g, hop, self.lattice, np.argmax(D, axis=0), dtype)
@@ -281,6 +353,30 @@ class GaugeMatter:
             jnp.block([[orbitals(g, D) for g, D in zip(row, starts, strict=True)] for row in coefficients])
             for coefficients, starts in self.determinants(params)
         )
+
+    def log_norm(self, params: dict, links: Array) -> Array:
+        r"""$\sum\ln\det F^\dagger F$ over the determinants, whose orbitals are the `frames` for mapped `links`.
+
+        The first and second derivatives are correct. If the full sites contain a whole sublattice, they follow from one
+        diagonalization, see `_log_det_of_sublattice`.
+        """
+        lattice, hop = self.lattice, self.lattice.hop(links)
+        full = [self._full_sublattice(o) for o in self.occupied]
+        if self.canted or None in full:
+            return sum(log_det(F.conj().T @ F) for F in self._frames(params, hop))
+        fixed, constant = jax.lax.stop_gradient((params, links))
+        value = sum(log_det(F.conj().T @ F) for F in self._frames(fixed, lattice.hop(constant)))
+        expansion = 0
+        for g, sites, side in zip(params["g"], self.occupied, full, strict=True):
+            extra = color_columns(np.setdiff1d(sites, lattice.sublattices[side]), lattice.group.colors)
+            expansion += _log_det_of_sublattice(g, hop, lattice, side, extra)
+        return _with_derivatives_of(value, expansion)
+
+    def _full_sublattice(self, sites: tuple[int, ...]) -> int | None:
+        """The sublattice whose sites are all among `sites`, if there is one."""
+        if self.lattice.sublattices is None:
+            return None
+        return next((k for k, part in enumerate(self.lattice.sublattices) if set(part) <= set(sites)), None)
 
     def orbitals(self, params: dict, theta: Array) -> tuple[Array, ...]:
         """One orthonormal frame per determinant."""

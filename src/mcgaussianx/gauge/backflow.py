@@ -81,7 +81,7 @@ from gaussianx.vqs.occupations import log_slater
 from jax import Array
 
 from .maps import check_network, convolve, random_kernel, real_parts
-from .matter import GaugeMatter, GaugeState, color_columns, log_det, orbitals_from_sites, solve_and_det
+from .matter import GaugeMatter, GaugeState, color_columns, orbitals_from_sites, solve_and_det
 
 __all__ = ["GaugeBackflow"]
 
@@ -412,21 +412,20 @@ class GaugeBackflow:
             return value + self._log_moving(params, links, n, row)
         if self.charges:
             return value + self._log_charged(params, links, c, row)
+        value -= matter.log_norm(params["target"], links) / 2
         if self.hops:
             return value + self._log_hops(params, theta, n, site_hops[0], row)
         first = 0
         size = lattice.n_sites * lattice.group.colors
-        frames = matter.frames(params["target"], theta)
-        for (coefficients, starts), F in zip(matter.determinants(params["target"]), frames, strict=True):
+        for coefficients, starts in matter.determinants(params["target"]):
             species = len(coefficients)
             W = jnp.concatenate([row(first + s, g, starts) for s, g in enumerate(coefficients)])
             value += log_slater(W, n[first * size : (first + species) * size])
-            value -= log_det(F.conj().T @ F) / 2
             first += species
         return value
 
     def _log_hops(self, params: dict, theta: Array, n: Array, site_hops: Array, row: Callable) -> Array:
-        """The sum over sets of hops of whole sites, divided by the norm of the determinant without them."""
+        """The sum over sets of hops of whole sites, for orbitals that are not normalized."""
         lattice, colors = self.matter.lattice, self.matter.lattice.group.colors
         full = list(self.matter.occupied[0])
         empty = [x for x in range(lattice.n_sites) if x not in full]
@@ -458,8 +457,7 @@ class GaugeBackflow:
         total = 1 + jnp.sum(weights * _small_det(blocks[of_y, of_x]))
         if self.hops == 2 and min(len(full), len(empty)) > 1:  # otherwise any two links have a common site
             total += _pairs_of_minors(blocks, weights, of_y, of_x)
-        F = self.matter.frames(params["target"], theta)[0]
-        return log + jnp.log(phase * total) - log_det(F.conj().T @ F) / 2
+        return log + jnp.log(phase * total)
 
     def _log_moving(self, params: dict, links: Array, n: Array, row: Callable) -> Array:
         r"""The superposition of determinants, divided by the root of the mean of $\det F_A^\dagger F_A$.
