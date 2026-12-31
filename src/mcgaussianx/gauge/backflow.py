@@ -40,9 +40,10 @@ $$
 where $S$ runs over the sets of at most $h$ links $l$ from a full site $y_l$ to an empty site $x_l$ of the start, no two of
 them with a common site. The sign $\eta_l$ is the staggered sign of the link to the power of the number of colors, and
 $\varphi_l$ is `params["hops"]` at $(N_{x_l},N_{y_l})$ plus an output of the network. All terms follow from one
-factorization of $W$ and one small determinant each. The sum is linear in the determinants, as Gauss's law requires: a
-product of ratios of determinants over the links would not be. The number of places with a large correction grows with the
-volume $V$, so on large lattices $h$ has to grow too, at a cost of $V^h$.
+factorization of $W$: a small determinant for every link, and a few traces for all pairs of links together. The sum is
+linear in the determinants, as Gauss's law requires: a product of ratios of determinants over the links would not be.
+The number of places with a large correction grows with the volume $V$, so on large lattices $h$ has to grow too, at a
+cost of $V^h$.
 
 With `charges` there are static charges in the fundamental representation at given sites. A static charge is a fermion
 that cannot leave its site, so it is one more row of the determinant,
@@ -127,6 +128,45 @@ def _small_det(M: Array) -> Array:
     others = np.array([np.setdiff1d(range(n), r) for r in rows])
     signs = (-1.0) ** (rows - np.arange(k)).sum(1)
     return (_small_det(M[..., rows, :k]) * _small_det(M[..., others, k:])) @ signs.astype(M.real.dtype)
+
+
+def _adjugate(M: Array) -> Array:
+    r"""The matrices $\det(M)M^{-1}$ of matrices with two or three rows."""
+    if M.shape[-1] == 2:
+        return jnp.trace(M, axis1=-2, axis2=-1)[..., None, None] * jnp.eye(2, dtype=M.dtype) - M
+    a, b, c = (M[..., k, :] for k in range(3))
+    return jnp.stack((jnp.cross(b, c), jnp.cross(c, a), jnp.cross(a, b)), axis=-1)
+
+
+def _pairs_of_minors(blocks: Array, weights: Array, y: np.ndarray, x: np.ndarray) -> Array:
+    r"""$\sum_{l<l'}w_lw_{l'}\det\begin{pmatrix}B_{y_lx_l}&B_{y_lx_{l'}}\\B_{y_{l'}x_l}&B_{y_{l'}x_{l'}}\end{pmatrix}$ for `blocks` $B_{yx}$ of two or three rows.
+
+    For three rows, with the adjugate $\bar a=\det(a)a^{-1}$,
+
+    $$
+    \det\begin{pmatrix}a&b\\c&d\end{pmatrix}=\det a\det d-\mathrm{tr}\,\bar ab\bar dc+\mathrm{tr}\,\bar cd\bar ba-\det b\det c,
+    $$
+
+    and for two rows it is $\det a\det d-\mathrm{tr}\,\bar ab\bar dc+\det b\det c$. The sum over both links is then the trace of
+    the square of a matrix between the $x$. A pair with a common $x$ or $y$ has equal rows or columns and adds zero.
+    """
+    size = blocks.shape[1]
+    # The links of every x in one row, so that the sum over them is part of a matrix product. A short row ends with links
+    # of weight zero.
+    links = [np.flatnonzero(x == k) for k in range(size)]
+    longest = max(map(len, links))
+    table = np.array([np.pad(row, (0, longest - len(row)), constant_values=len(x)) for row in links])
+    w, y = jnp.append(weights, 0)[table], np.append(y, 0)[table]
+    minors, adjugates = _small_det(blocks), _adjugate(blocks)
+    own = np.arange(size)[:, None]
+    first = jnp.einsum("xk,xkia,xkuaj->xiuj", w, adjugates[y, own], blocks[y], optimize=[(0, 1), (0, 1)])
+    third = jnp.einsum("xk,xku->xu", w, minors[y])
+    crossed = jnp.sum(third * third.T)
+    total = jnp.sum(w * minors[y, own]) ** 2 - jnp.sum(first * first.transpose(2, 3, 0, 1))
+    if blocks.shape[-1] == 2:
+        return (total + crossed) / 2
+    second = jnp.einsum("xk,xkaj,xkuia->xjui", w, blocks[y, own], adjugates[y], optimize=[(0, 1), (0, 1)])
+    return (total + jnp.sum(second * second.transpose(2, 3, 0, 1)) - crossed) / 2
 
 
 def _log_superposition(core: Array, others: Array, weights: Array, exchanges: list[_Exchanges]) -> Array:
@@ -387,24 +427,19 @@ class GaugeBackflow:
 
         number = n.reshape(lattice.n_sites, colors).sum(-1)
         table = params["hops"][0] + 1j * params["hops"][1]
-        weights = lattice.signs_of_hops[link] ** colors * (table[number[x], number[y]] + site_hops[link])
+        signs = jnp.asarray(lattice.signs_of_hops[link] ** colors, theta.dtype)
+        weights = signs * (table[number[x], number[y]] + site_hops[link])
 
         size = colors * len(full)
         start = np.eye(lattice.n_sites * colors)[:, color_columns(full + empty, colors)]
         W = row(0, params["target"]["g"][:1], [start])[bits_to_indices(n, size)]
-        # Close to a zero of the determinant large terms cancel, see `_log_moving`.
-        W = W.astype(jnp.result_type(W, jnp.complex128))
         solved, phase, log = solve_and_det(W[:, :size], W[:, size:])
         # For every directed link, the place of y among the full sites and that of x among the empty sites.
         of_y, of_x = np.array([full.index(k) for k in y]), np.array([empty.index(k) for k in x])
-        total = 1
-        for order in range(1, self.hops + 1):
-            sets = np.array(list(combinations(range(len(link)), order)))
-            sets = sets[[len(set(x[s])) == len(set(y[s])) == order for s in sets]]
-            if not len(sets):  # a single full or empty site
-                break
-            i, j = (color_columns(places[sets], colors) for places in (of_y, of_x))
-            total += jnp.sum(jnp.prod(weights[sets], axis=1) * _small_det(solved[i[:, :, None], j[:, None, :]]))
+        blocks = solved.reshape(len(full), colors, len(empty), colors).swapaxes(1, 2)
+        total = 1 + jnp.sum(weights * _small_det(blocks[of_y, of_x]))
+        if self.hops == 2:
+            total += _pairs_of_minors(blocks, weights, of_y, of_x)
         F = self.matter.frames(params["target"], theta)[0]
         return log + jnp.log(phase * total) - log_det(F.conj().T @ F) / 2
 
