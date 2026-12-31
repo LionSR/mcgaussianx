@@ -10,6 +10,7 @@ import numpy as np
 import optax
 import pytest
 import scipy.sparse as sp
+from gaussianx.geometry import forward_laplacian
 from gaussianx.operator.local import Kinetic
 from scipy.sparse.linalg import eigsh
 
@@ -29,7 +30,7 @@ from mcgaussianx.gauge import (
     structure_factor,
     twist,
 )
-from mcgaussianx.gauge.matter import covariant_orbitals, orbitals_from_sites, solve_and_det
+from mcgaussianx.gauge.matter import covariant_orbitals, log_det, orbitals_from_sites, solve_and_det
 
 
 @pytest.fixture(autouse=True)
@@ -360,6 +361,28 @@ def test_the_center_of_su3(shape):
     k = np.angle(ratio) * 3 / (2 * np.pi)
     np.testing.assert_allclose(k, np.round(k), atol=1e-10)
     assert len({tuple(r) for r in np.round(k).astype(int) % 3}) == 3 ** len(shape)
+
+
+@pytest.mark.parametrize(("group", "shape", "extra"), [(SU3(), (4, 2), 0), (SU3(), (4, 2), 1), (SU2(), (2, 2, 2), 2)])
+def test_norm_of_a_full_sublattice_and_more_sites(group, shape, extra):
+    """The derivatives from one diagonalization against those of the overlaps of all orbitals."""
+    lattice = GaugeLattice(shape, group=group, staggered=True)
+    even, odd = lattice.sublattices
+    matter = GaugeMatter(lattice, (tuple(map(int, sorted([*odd, *even[:extra]]))),), degree=5)
+    params = {**matter.state().params, "g": jnp.array([[1.0, 0.7, -0.4, 0.3, 0.2, -0.1]])}
+    links = group.random(jax.random.key(0), (lattice.n_links,))
+    directions = jax.random.normal(jax.random.key(1), (4, lattice.n_links, group.dimension))
+
+    def overlaps(params, links):
+        (F,) = matter.frames(params, links)
+        return log_det(F.conj().T @ F)
+
+    results = []
+    for f in (matter.log_norm, overlaps):
+        along = lambda e, f=f: f(params, group.displace(links, jnp.tensordot(e, directions, 1)))
+        slopes = jax.grad(lambda g, f=f: f({**params, "g": g}, links))(params["g"])
+        results.append((*forward_laplacian(along, jnp.zeros(4), jnp.ones(4)), slopes))
+    jax.tree.map(partial(np.testing.assert_allclose, atol=1e-10), *results)
 
 
 def test_orbitals_and_determinant_with_fewer_operations():

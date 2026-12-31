@@ -163,25 +163,39 @@ class _SampledHopping:
     on: str = field(metadata={"static": True})
     open_bonds: int = field(metadata={"static": True})
     """Largest number of bonds that a particle can cross in one configuration."""
+    along_links: bool = field(default=False, metadata={"static": True})
 
     def local(self, state: Any, c: dict) -> Array:
         """Local value at `c`. Only the occupations are batched, so orbitals that depend on the rest are built once."""
         moved, elements = Hopping(self.amplitude(self.params, c), self.bonds).connected(c[self.on])
         i, j = c[self.on][self.bonds.T].astype(bool)
         first = jnp.argsort(~(i & ~j))[: self.open_bonds]
-        ratios = jax.vmap(lambda n: kernel_ratio(state, {**c, self.on: n}, c))(moved[first])
+        # An ansatz can have a faster method for all moves together.
+        hopped = getattr(getattr(getattr(state, "log_psi", None), "__self__", None), "hopped", None)
+        ratios = (
+            None if hopped is None or not self.along_links else hopped(state.params, c, *self.bonds[first][:, ::-1].T)
+        )
+        if ratios is None:
+            ratios = jax.vmap(lambda n: kernel_ratio(state, {**c, self.on: n}, c))(moved[first])
         return jnp.sum(elements[first] * ratios)
 
 
 def hopping(
-    bonds: Any, amplitude: Callable[[Any, dict], Array], params: Any = None, *, on: str = "fermion"
+    bonds: Any,
+    amplitude: Callable[[Any, dict], Array],
+    params: Any = None,
+    *,
+    on: str = "fermion",
+    along_links: bool = False,
 ) -> _SampledHopping:
     r"""$\sum_{ij}t_{ij}(x)c_i^\dagger c_j$ for sampled fermions, over the rows $(i,j)$ of `bonds` with $i\ne j$.
 
     `amplitude(params, configuration)` returns one $t_{ij}$ per bond, which may depend on the other fields: a
     Peierls phase, or the coordinate of a phonon. List both directions of every bond.
+    With `along_links` every bond joins two sites with a link of the lattice of a gauge theory. A `GaugeBackflow` then
+    evaluates all of them together, which is faster.
     """
     rows = Counter(map(tuple, np.asarray(bonds).tolist()))
     # A particle can cross a pair of modes in at most one direction.
     open_bonds = sum(max(rows[i, j], rows[j, i]) for i, j in {tuple(sorted(row)) for row in rows})
-    return _SampledHopping(params, jnp.asarray(bonds), amplitude, on, open_bonds)
+    return _SampledHopping(params, jnp.asarray(bonds), amplitude, on, open_bonds, along_links)

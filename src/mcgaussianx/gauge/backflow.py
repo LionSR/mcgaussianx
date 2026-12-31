@@ -74,14 +74,14 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 import numpy as np
-from gaussianx.gaussian.fock_slater import bits_to_indices
+from gaussianx.gaussian.fock_slater import bits_to_indices, single_hop_sign
 from gaussianx.gaussian.pfaffian import det_smooth
 from gaussianx.vqs.conditional import Amplitude
 from gaussianx.vqs.occupations import log_slater
 from jax import Array
 
 from .maps import check_network, convolve, random_kernel, real_parts
-from .matter import GaugeMatter, GaugeState, color_columns, log_det, orbitals_from_sites, solve_and_det
+from .matter import GaugeMatter, GaugeState, color_columns, orbitals_from_sites, solve_and_det
 
 __all__ = ["GaugeBackflow"]
 
@@ -367,14 +367,15 @@ class GaugeBackflow:
         ]
         return {"hidden": hidden, "out": jnp.zeros((self._outputs, sizes[-1], *(self.kernel,) * lattice.dimension))}
 
-    def corrections(self, params: dict, links: Array, n: Array) -> tuple[Array, Array, Array]:
+    def corrections(self, params: dict, links: Array, numbers: Array) -> tuple[Array, Array, Array]:
         r"""$\delta_m(x)$ of shape `(rows, degree + 1, sites)` and $a_l$ of shape `(rows, links)`, see `_rows`.
 
+        `numbers` are those of the fermions, of shape `(species, sites)`.
         The last result is added to the amplitudes `params["hops"]` of the links. Its shape is `(rows, links)` with `hops`
         and `(rows, 0)` without.
         """
-        lattice, species = self.matter.lattice, len(self.matter.occupied)
-        number = n.reshape(species, lattice.n_sites, -1).sum(-1) * 2 / lattice.group.colors - 1
+        lattice = self.matter.lattice
+        number = numbers * 2 / lattice.group.colors - 1
         traces = jnp.concatenate(
             (lattice.plaquette_traces(links).reshape(-1, lattice.n_sites), lattice.lines_through(links))
         )
@@ -396,7 +397,33 @@ class GaugeBackflow:
         matter, lattice = self.matter, self.matter.lattice
         theta, n = c[self.links], c[self.on]
         links = matter.backflow(params["target"]["links"], lattice, theta)
-        delta, amplitudes, site_hops = self.corrections(params["network"], theta, n)
+        value = matter.log_loops(params["control"], theta)
+        if self.hops:
+            value -= matter.log_norm(params["target"], links) / 2
+            return value + self._log_hops(n, *self._orbitals_of_hops(params, theta, links, self._numbers(n)))
+        row, _ = self._rows_of_orbitals(params, theta, links, self._numbers(n))
+        if self._superposed:
+            return value + self._log_moving(params, links, n, row)
+        if self.charges:
+            return value + self._log_charged(params, links, c, row)
+        value -= matter.log_norm(params["target"], links) / 2
+        first = 0
+        size = lattice.n_sites * lattice.group.colors
+        for coefficients, starts in matter.determinants(params["target"]):
+            species = len(coefficients)
+            W = jnp.concatenate([row(first + s, g, starts) for s, g in enumerate(coefficients)])
+            value += log_slater(W, n[first * size : (first + species) * size])
+            first += species
+        return value
+
+    def _numbers(self, n: Array) -> Array:
+        """The number of fermions of every species on every site."""
+        return n.reshape(len(self.matter.occupied), self.matter.lattice.n_sites, -1).sum(-1)
+
+    def _rows_of_orbitals(self, params: dict, theta: Array, links: Array, numbers: Array) -> tuple[Callable, Array]:
+        """A function for the orbitals of one kind of rows, and the additions of the network to `params["hops"]`."""
+        lattice = self.matter.lattice
+        delta, amplitudes, site_hops = self.corrections(params["network"], theta, numbers)
 
         def row(s, coefficients, starts, signs=1):
             """Orbitals of one species that start at each of `starts`. `signs` multiply the hops along all links."""
@@ -407,59 +434,118 @@ class GaugeBackflow:
             all_coefficients = columns.T[:, None] + corrections[..., None]
             return orbitals_from_sites(all_coefficients, hop, lattice, start, delta.dtype, shared)
 
-        value = matter.log_loops(params["control"], theta)
-        if self._superposed:
-            return value + self._log_moving(params, links, n, row)
-        if self.charges:
-            return value + self._log_charged(params, links, c, row)
-        if self.hops:
-            return value + self._log_hops(params, theta, n, site_hops[0], row)
-        first = 0
-        size = lattice.n_sites * lattice.group.colors
-        frames = matter.frames(params["target"], theta)
-        for (coefficients, starts), F in zip(matter.determinants(params["target"]), frames, strict=True):
-            species = len(coefficients)
-            W = jnp.concatenate([row(first + s, g, starts) for s, g in enumerate(coefficients)])
-            value += log_slater(W, n[first * size : (first + species) * size])
-            value -= log_det(F.conj().T @ F) / 2
-            first += species
-        return value
+        return row, site_hops
 
-    def _log_hops(self, params: dict, theta: Array, n: Array, site_hops: Array, row: Callable) -> Array:
-        """The sum over sets of hops of whole sites, divided by the norm of the determinant without them."""
-        lattice, colors = self.matter.lattice, self.matter.lattice.group.colors
-        full = list(self.matter.occupied[0])
-        empty = [x for x in range(lattice.n_sites) if x not in full]
+    @cached_property
+    def _tables_of_hops(self) -> tuple[np.ndarray, ...]:
+        """The full and the empty sites, and for the hops along links the link, the empty site x and the full site y."""
+        lattice = self.matter.lattice
+        full = np.array(self.matter.occupied[0])
+        empty = np.setdiff1d(np.arange(lattice.n_sites), full)
         # On two sites in one direction two links join the same sites.
         directed = [(k, *ends) for k, link in enumerate(lattice.links.tolist()) for ends in (link, link[::-1])]
         link, x, y = np.array([(k, x, y) for k, x, y in directed if x in empty and y in full]).T
+        return full, empty, link, x, y
 
-        number = n.reshape(lattice.n_sites, colors).sum(-1)
+    def _orbitals_of_hops(self, params: dict, theta: Array, links: Array, numbers: Array) -> tuple[Array, Array]:
+        """The orbitals on all modes that start at the full sites and then at the empty ones, and the amplitudes of all hops.
+
+        They depend on the fermions only through their `numbers` on the sites.
+        """
+        lattice, colors = self.matter.lattice, self.matter.lattice.group.colors
+        full, empty, link, x, y = self._tables_of_hops
+        row, site_hops = self._rows_of_orbitals(params, theta, links, numbers)
         table = params["hops"][0] + 1j * params["hops"][1]
         signs = jnp.asarray(lattice.signs_of_hops[link] ** colors, theta.dtype)
-        weights = signs * (table[number[x], number[y]] + site_hops[link])
-
+        weights = signs * (table[numbers[0, x], numbers[0, y]] + site_hops[0, link])
         if self.moving:
             weights = jnp.concatenate((weights, (params["jumps"][0] + 1j * params["jumps"][1]).ravel()))
-            y = np.concatenate((y, np.repeat(self.moving, len(empty))))
-            x = np.concatenate((x, np.tile(empty, len(self.moving))))
-
-        size = colors * len(full)
-        start = np.eye(lattice.n_sites * colors)[:, color_columns(full + empty, colors)]
-        W = row(0, params["target"]["g"][:1], [start])[bits_to_indices(n, size)]
+        start = np.eye(lattice.n_sites * colors)[:, color_columns(np.concatenate((full, empty)), colors)]
+        W = row(0, params["target"]["g"][:1], [start])
         # Close to a zero of the first determinant large terms cancel, see `_log_moving`. In single precision the kinetic
         # energy is wrong by order one where this determinant is 400 times smaller than usual, and a few such samples stop
         # a minimization.
-        W = W.astype(jnp.result_type(W, jnp.complex128))
+        return W.astype(jnp.result_type(W, jnp.complex128)), weights
+
+    def _log_hops(self, n: Array, W: Array, weights: Array) -> Array:
+        """The sum over sets of hops of whole sites, for orbitals that are not normalized."""
+        size = self.matter.lattice.group.colors * len(self.matter.occupied[0])
+        W = W[bits_to_indices(n, size)]
         solved, phase, log = solve_and_det(W[:, :size], W[:, size:])
+        return log + jnp.log(phase * self._sum_of_hops(solved, weights))
+
+    def _sum_of_hops(self, solved: Array, weights: Array) -> Array:
+        """The sum over sets of hops, divided by the determinant without them.
+
+        `solved` are the orbitals of the empty sites as combinations of those of the full sites.
+        """
+        colors = self.matter.lattice.group.colors
+        full, empty, _, x, y = self._tables_of_hops
+        if self.moving:
+            y = np.concatenate((y, np.repeat(self.moving, len(empty))))
+            x = np.concatenate((x, np.tile(empty, len(self.moving))))
         # For every hop, the place of y among the full sites and that of x among the empty sites.
-        of_y, of_x = np.array([full.index(k) for k in y]), np.array([empty.index(k) for k in x])
+        of_y, of_x = (np.argmax(sites[:, None] == places, axis=0) for sites, places in ((full, y), (empty, x)))
         blocks = solved.reshape(len(full), colors, len(empty), colors).swapaxes(1, 2)
         total = 1 + jnp.sum(weights * _small_det(blocks[of_y, of_x]))
         if self.hops == 2 and min(len(full), len(empty)) > 1:  # otherwise any two links have a common site
             total += _pairs_of_minors(blocks, weights, of_y, of_x)
-        F = self.matter.frames(params["target"], theta)[0]
-        return log + jnp.log(phase * total) - log_det(F.conj().T @ F) / 2
+        return total
+
+    def hopped(self, params: dict, c: dict, to: Array, origin: Array) -> Array | None:
+        r"""$\psi(y)/\psi(c)$ for every $y$ with one fermion of `c` moved from the mode `origin` to `to`, along links.
+
+        The result has a meaning only where `origin` is occupied and `to` is empty. All moves from one site to another, whatever the colors,
+        give the same numbers of fermions on the sites, and therefore the same orbitals. Of these orbitals on the occupied
+        modes of `c`, let $M$ be the columns that start at the full sites and $R$ those that start at the empty sites. A
+        move replaces one row $r$ of $(M,R)$ by $(w,v)$, so that $\det M$ changes by the factor $\rho=wM^{-1}e_r$, and
+        $S=M^{-1}R$ by $M^{-1}e_r(v-wS)/\rho$. Without `hops` there is no such method, and the result is None.
+        """
+        if not self.hops:
+            return None
+        lattice, colors = self.matter.lattice, self.matter.lattice.group.colors
+        theta, n = c[self.links], c[self.on]
+        links = self.matter.backflow(params["target"]["links"], lattice, theta)
+        numbers, size = self._numbers(n), colors * len(self.matter.occupied[0])
+        occupied = bits_to_indices(n, size)
+        here = self._log_hops(n, *self._orbitals_of_hops(params, theta, links, numbers))
+
+        ends = np.unique(np.concatenate((lattice.links, lattice.links[:, ::-1])), axis=0)
+        end_of = np.zeros((lattice.n_sites,) * 2, int)
+        end_of[tuple(ends.T)] = np.arange(len(ends))
+
+        def factorize(end):
+            x, y = end
+            W, weights = self._orbitals_of_hops(params, theta, links, numbers.at[0, x].add(1).at[0, y].add(-1))
+            # The rows of the fermions on y, one per color. That of an empty color is not used.
+            rows = jnp.searchsorted(occupied, colors * y + jnp.arange(colors))
+            unit = (jnp.arange(size)[:, None] == rows).astype(W.dtype)
+            M = W[occupied]
+            solved, phase, log = solve_and_det(M[:, :size], jnp.concatenate((M[:, size:], unit), axis=1))
+            solved, unit = solved[:, :-colors], solved[:, -colors:]
+            same = self._sum_of_hops(solved, weights)
+            return W.reshape(-1, colors, W.shape[1])[x], weights, solved, unit, same, phase, log
+
+        # In batches, since all orbitals or all changed matrices at once would take most of the memory of a local energy.
+        W, weights, solved, unit, same, phase, log = jax.lax.map(factorize, jnp.asarray(ends), batch_size=64)
+
+        def ratio(move):
+            i, j = move
+            k = ends_of[i // colors, j // colors]
+            w, u, S = W[k, i % colors], unit[k, :, j % colors], solved[k]
+            factor = w[:size] @ u
+            change = jnp.outer(u, w[size:] - w[:size] @ S)
+            # In a change of rank one every minor is linear, so the sum over hops at S + z change is a + bz, and the result
+            # is factor * (a + b / factor). Where the factor nearly vanishes, z = 1 / factor would lose all digits, so z
+            # is limited to where both terms are equally large. `same` is a, which all colors share.
+            z = (1 + jnp.max(jnp.abs(S))) / jnp.maximum(jnp.max(jnp.abs(change)), 1e-30)
+            z = jnp.where(jnp.abs(factor) * z > 1, 1 / jnp.where(factor == 0, 1, factor), z)
+            z = jax.lax.stop_gradient(z)  # the result does not depend on it
+            value = phase[k] * (factor * same[k] + (self._sum_of_hops(S + z * change, weights[k]) - same[k]) / z)
+            return single_hop_sign(n, j, i) * value * jnp.exp(log[k] - here)
+
+        ends_of = jnp.asarray(end_of)
+        return jax.lax.map(ratio, (to, origin), batch_size=256)
 
     def _log_moving(self, params: dict, links: Array, n: Array, row: Callable) -> Array:
         r"""The superposition of determinants, divided by the root of the mean of $\det F_A^\dagger F_A$.

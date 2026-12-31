@@ -7,3 +7,5 @@ runs/
 dist/
 uv.lock
 .DS_Store
+*.checkpoint
+*.eqx
