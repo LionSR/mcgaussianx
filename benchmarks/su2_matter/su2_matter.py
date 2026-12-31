@@ -145,13 +145,16 @@ def sample_fermions(args, lattice, H, traced, links, start=None):
     `start` are parameters from a smaller lattice. Then fewer steps with fewer samples are enough.
     Returns the state, the sampler, configurations to start from, the energies per site and the observables.
     """
-    superposed = args.moving or args.starts
+    superposed = args.starts or (args.moving and not args.hops)
     starts = starting_sites(args, lattice, traced.matter.occupied[0]) if superposed else ()
     charges = {"charges": tuple(args.charges), "determinants": args.determinants}
-    ansatz = GaugeBackflow(traced.matter, width=args.width, starts=starts, hops=args.hops, **charges)
+    added = [x for x in traced.matter.occupied[0] if lattice.signs[x] > 0]
+    moving = tuple(added) if args.moving and args.hops else ()
+    ansatz = GaugeBackflow(traced.matter, width=args.width, starts=starts, hops=args.hops, moving=moving, **charges)
     joint = ansatz.state(traced, jax.random.key(args.seed), string=args.string)
     if start is not None:
-        joint = copy.replace(joint, params=start)
+        # The jumps of an added baryon differ in number, and start again at zero.
+        joint = copy.replace(joint, params=start | {k: v for k, v in joint.params.items() if k == "jumps"})
     colors = lattice.group.colors
     terms, modes = H.sampled(), colors * lattice.n_sites
     hops = mc.Block(mc.exchange(lattice.exchanges()), "fermion", repeat=2 * modes)
@@ -500,7 +503,9 @@ if __name__ == "__main__":
         "--refresh", type=int, default=0, help="with --backflow, steps after which 1/8 of the chains start at random"
     )
     r.add_argument(
-        "--moving", action="store_true", help="with --backflow, let the added baryons start at any even site"
+        "--moving",
+        action="store_true",
+        help="with --backflow, let the added baryons start at any even site, or with --hops jump to any empty site",
     )
     r.add_argument(
         "--starts",
@@ -543,11 +548,11 @@ if __name__ == "__main__":
         parser.error("--charges needs --backflow")
     if args.call is run and args.string and not args.charges:
         parser.error("--string needs --charges")
-    if args.call is run and args.moving and (not args.backflow or not args.baryons or args.smaller):
-        parser.error("--moving needs --backflow and --baryons, and does not work with --smaller")
+    if args.call is run and args.moving and (not args.backflow or not args.baryons or (args.smaller and not args.hops)):
+        parser.error("--moving needs --backflow and --baryons, and with --smaller also --hops")
     if args.call is run and args.starts and (not args.backflow or args.smaller or args.charges):
         parser.error("--starts needs --backflow, and does not work with --smaller or --charges")
-    if args.call is run and args.hops and (not args.backflow or args.moving or args.starts or args.charges):
-        parser.error("--hops needs --backflow, and does not work with --moving, --starts or --charges")
+    if args.call is run and args.hops and (not args.backflow or args.starts or args.charges):
+        parser.error("--hops needs --backflow, and does not work with --starts or --charges")
     with jax.enable_x64():
         args.call(args)

@@ -56,8 +56,9 @@ def test_mean_over_occupations_is_wicks_theorem(group):
         (SU2(), ((1, 2),), False, {"starts": ((1, 2), (0, 3))}),
         (SU2(), ((1, 2),), False, {"charges": (0, 1)}),
         (SU2(), ((1, 2),), False, {"hops": 2}),
+        (SU2(), ((1, 2),), False, {"hops": 2, "moving": (1,)}),
     ],
-    ids=["U1", "U1 canted", "SU2", "SU2 moving", "SU2 starts", "SU2 charges", "SU2 hops"],
+    ids=["U1", "U1 canted", "SU2", "SU2 moving", "SU2 starts", "SU2 charges", "SU2 hops", "SU2 moving hops"],
 )
 def test_backflow_starts_at_the_traced_state_and_keeps_the_gauge_symmetry(group, occupied, canted, options):
     """Norm and energy at fixed links, summed over all occupations. A gauge transformation mixes the colors.
@@ -93,7 +94,10 @@ def test_backflow_starts_at_the_traced_state_and_keeps_the_gauge_symmetry(group,
 
     network = state.params["network"]
     out = 0.1 * jax.random.normal(jax.random.key(4), network["out"].shape)
-    state = dataclasses.replace(state, params=state.params | {"network": network | {"out": out}})
+    params = state.params | {"network": network | {"out": out}}
+    if "jumps" in params:
+        params["jumps"] = jax.random.normal(jax.random.key(6), params["jumps"].shape)
+    state = dataclasses.replace(state, params=params)
     g = group.random(jax.random.key(5), (lattice.n_sites,))
     i, j = lattice.links.T
     moved = group.multiply(group.multiply(g[i], theta), group.inverse(g[j]))
@@ -144,11 +148,11 @@ def test_hops_of_whole_sites_are_a_sum_of_determinants():
     n = jnp.asarray(np.repeat([1, 0, 0, 1], 3))  # Sites 0 and 3 are full.
     amplitude = 0.4 - 0.7j
 
-    def psi(sites, hops=0):
+    def psi(sites, hops=0, amplitude=amplitude, **jumps):
         """The wavefunction times the norm of its determinant, with the columns in the order of `sites`."""
         traced = GaugeMatter(lattice, (sites,), degree=2).state(hopping=0.7, flux=0.4)
-        backflow = GaugeBackflow(traced.matter, width=4, hops=hops)
-        params = backflow.state(traced).params
+        backflow = GaugeBackflow(traced.matter, width=4, hops=hops, moving=(1,) if jumps else ())
+        params = backflow.state(traced).params | jumps
         if hops:
             params["hops"] = params["hops"].at[:, 3, 0].set(jnp.array([amplitude.real, amplitude.imag]))
         (F,) = traced.matter.frames(traced.params, links)
@@ -166,6 +170,10 @@ def test_hops_of_whole_sites_are_a_sum_of_determinants():
     np.testing.assert_allclose(psi((1, 2), hops=1), expected, rtol=1e-10)
     expected += (weight(0, 1) * weight(3, 2) - weight(3, 1) * weight(0, 2)) * psi((0, 3))
     np.testing.assert_allclose(psi((1, 2), hops=2), expected, rtol=1e-10)
+    # Only jumps from site 1 to the sites 0 and 3.
+    jumps = jnp.array([[[0.3, 0.8]], [[-0.5, 0.2]]])
+    expected = psi((1, 2)) + (0.3 - 0.5j) * psi((0, 2)) - (0.8 + 0.2j) * psi((2, 3))
+    np.testing.assert_allclose(psi((1, 2), hops=1, amplitude=0j, jumps=jumps), expected, rtol=1e-10)
 
 
 def test_moving_fermions_at_a_zero_of_the_wavefunction():

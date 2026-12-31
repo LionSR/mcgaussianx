@@ -18,8 +18,9 @@ The orbitals depend on what is measured, so Wick's theorem does not apply and th
 the links. This is the backflow of Luo and Clark (arXiv:1807.10770) with covariant orbitals. Chen, Luo, Hu and
 Clark (arXiv:2212.06835) use backflow for the phase of a compact QED state in the basis of the electric field.
 
-A determinant whose orbitals start at a fixed set of full sites is not translation invariant when fermions are added
-to half filling. With `moving` the state is a superposition of determinants with other full sites $A$ for them,
+A determinant whose orbitals start at a fixed set of full sites is not translation invariant when fermions are added to
+half filling. With `moving`, and without `hops` (below), the state is a superposition of determinants with other full
+sites $A$ for them,
 
 $$
 \det[W]_n\to\sum_A\varphi_A\det\big[W_{\mathrm{fixed}}\,|\,W_A\big]_n .
@@ -37,13 +38,14 @@ $$
 \det[W]_n\to\sum_{|S|\le h}\prod_{l\in S}\eta_l\varphi_l(U,N)\,\det\big[W\ \text{with the columns of }y_l\text{ replaced by those of }x_l\big]_n,
 $$
 
-where $S$ runs over the sets of at most $h$ links $l$ from a full site $y_l$ to an empty site $x_l$ of the start, no two of
-them with a common site. The sign $\eta_l$ is the staggered sign of the link to the power of the number of colors, and
-$\varphi_l$ is `params["hops"]` at $(N_{x_l},N_{y_l})$ plus an output of the network. All terms follow from one
+where $S$ runs over the sets of at most $h$ links $l$ from a full site $y_l$ to an empty site $x_l$ of the start, no two
+of them with a common site. The sign $\eta_l$ is the staggered sign of the link to the power of the number of colors,
+and $\varphi_l$ is `params["hops"]` at $(N_{x_l},N_{y_l})$ plus an output of the network. All terms follow from one
 factorization of $W$: a small determinant for every link, and a few traces for all pairs of links together. The sum is
 linear in the determinants, as Gauss's law requires: a product of ratios of determinants over the links would not be.
 The number of places with a large correction grows with the volume $V$, so on large lattices $h$ has to grow too, at a
-cost of $V^h$.
+cost of $V^h$. With `moving`, $S$ also takes hops from each of these sites to every empty site, with the free amplitudes
+`params["jumps"]` in place of $\eta_l\varphi_l$.
 
 With `charges` there are static charges in the fundamental representation at given sites. A static charge is a fermion
 that cannot leave its site, so it is one more row of the determinant,
@@ -228,16 +230,19 @@ class GaugeBackflow:
     a dictionary with the fields `links` and `on`; the occupations are ordered by species, then sites, then colors, as in
     `KogutSusskind.sampled`.
 
-    `moving` are sites of the only species in `matter.occupied`. The state is then a superposition over all sets of
-    `len(moving)` sites, taken from `moving` and the empty sites, with one free amplitude per set in `params["moving"]`,
-    real and imaginary parts. The wavefunction is linear in them.
-    The number of sets is a binomial coefficient, so this is meant for a few added baryons.
+    `moving` are sites of the only species in `matter.occupied`. Without `hops`, the state is then a superposition over
+    all sets of `len(moving)` sites, taken from `moving` and the empty sites, with one free amplitude per set in
+    `params["moving"]`, real and imaginary parts. The wavefunction is linear in them. The number of sets is a binomial
+    coefficient, so this is meant for a few added baryons.
 
     `starts` gives the sets of all full sites directly, instead of `moving`. The sites that are in every set are fixed,
     and the amplitudes of the sets are again in `params["moving"]`.
 
-    `hops` is the largest number $h$ of hops of whole sites in one term, 0, 1 or 2. `params["hops"]` are the amplitudes of
-    a link for every $(N_x,N_y)$, zero at the start, and the network adds to them.
+    `hops` is the largest number $h$ of hops of whole sites in one term, 0, 1 or 2. `params["hops"]` are the amplitudes
+    of a link for every $(N_x,N_y)$, zero at the start, and the network adds to them. With `hops`, `moving` gives no
+    superposition over sets. Instead, each of these sites also hops to every empty site, with the amplitudes
+    `params["jumps"]` of shape `(2, moving, empty)`, zero at the start and without an addition from the network. An
+    added baryon needs this: all its neighbors are full.
 
     `charges` are the sites of static charges of SU(2), an even number, and consecutive entries form a pair. The
     configuration then has the field `charge`, occupations of two colors per charge, one of them full.
@@ -276,9 +281,9 @@ class GaugeBackflow:
         if self.hops not in (0, 1, 2):
             raise ValueError("`hops` is 0, 1 or 2.")
         if self.hops and (
-            self._superposed or self.charges or len(self.matter.occupied) != 1 or self.matter.lattice.group.colors == 1
+            self.starts or self.charges or len(self.matter.occupied) != 1 or self.matter.lattice.group.colors == 1
         ):
-            raise ValueError("`hops` needs SU(N), a single species, and no `moving`, `starts` or `charges`.")
+            raise ValueError("`hops` needs SU(N), a single species, and no `starts` or `charges`.")
         if self.charges and (
             self._superposed
             or len(self.matter.occupied) != 1
@@ -293,7 +298,7 @@ class GaugeBackflow:
 
     @property
     def _superposed(self) -> bool:
-        return bool(self.moving or self.starts)
+        return bool(self.starts or (self.moving and not self.hops))
 
     @cached_property
     def _sets(self) -> tuple[list[int], list[int], list[_Exchanges]]:
@@ -430,6 +435,11 @@ class GaugeBackflow:
         signs = jnp.asarray(lattice.signs_of_hops[link] ** colors, theta.dtype)
         weights = signs * (table[number[x], number[y]] + site_hops[link])
 
+        if self.moving:
+            weights = jnp.concatenate((weights, (params["jumps"][0] + 1j * params["jumps"][1]).ravel()))
+            y = np.concatenate((y, np.repeat(self.moving, len(empty))))
+            x = np.concatenate((x, np.tile(empty, len(self.moving))))
+
         size = colors * len(full)
         start = np.eye(lattice.n_sites * colors)[:, color_columns(full + empty, colors)]
         W = row(0, params["target"]["g"][:1], [start])[bits_to_indices(n, size)]
@@ -438,7 +448,7 @@ class GaugeBackflow:
         # a minimization.
         W = W.astype(jnp.result_type(W, jnp.complex128))
         solved, phase, log = solve_and_det(W[:, :size], W[:, size:])
-        # For every directed link, the place of y among the full sites and that of x among the empty sites.
+        # For every hop, the place of y among the full sites and that of x among the empty sites.
         of_y, of_x = np.array([full.index(k) for k in y]), np.array([empty.index(k) for k in x])
         blocks = solved.reshape(len(full), colors, len(empty), colors).swapaxes(1, 2)
         total = 1 + jnp.sum(weights * _small_det(blocks[of_y, of_x]))
@@ -535,7 +545,8 @@ class GaugeBackflow:
     def state(self, traced: GaugeState, key: Array | None = None, string: bool = False) -> Amplitude:
         """The state `traced` of `matter` with sampled fermions and a network that is still zero.
 
-        With `moving` or `starts` the first amplitudes have random phases, and the state is not equal to `traced`.
+        With `starts`, or `moving` without `hops`, the first amplitudes have random phases, and the state is not equal to
+        `traced`.
 
         With `charges` the state starts near a broken string, where fermions screen the charges, or with `string` near
         the vacuum times an unbroken string. The minimization did not find an unbroken string from the first start, and a
@@ -553,6 +564,9 @@ class GaugeBackflow:
         if self.hops:
             colors = self.matter.lattice.group.colors
             params["hops"] = jnp.zeros((2, colors + 1, colors + 1))
+            if self.moving:
+                empty = self.matter.lattice.n_sites - len(self.matter.occupied[0])
+                params["jumps"] = jnp.zeros((2, len(self.moving), empty))
         if self.charges:
             # Near the polynomial of the vacuum. Equal rows for a charge and a fermion on its site would exclude each other.
             g = traced.params["g"][0]

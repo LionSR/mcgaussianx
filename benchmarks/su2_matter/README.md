@@ -226,7 +226,7 @@ On 8×8, with two seeds:
 
 ## Added fermions
 
-`--baryons` adds baryons to half filling, each with one fermion of every color on one site. For SU(2) the weight of the traced fermions stays positive, so this case is only a test. Without `--moving` the baryons start at fixed sites. With it the state is a superposition of one determinant for every choice of even sites. The energy is a ratio of two quadratic forms in the amplitudes, so the best ones for given orbitals come from a generalized eigenvalue problem with sampled matrices. It gives the amplitudes at the start of the minimization, which then changes them together with the orbitals. With `--starts pairs` only the sets without an exchanged pair of sites have amplitudes at the start. The sampled matrices are noisy, so the problem is not solved again later: on 4×4 with SU(3) a second solution between two stages raised the energy of single runs by up to 0.18 per site. The runs in the tables below were made before this change and solved it at the start of each of the three stages.
+`--baryons` adds baryons to half filling, each with one fermion of every color on one site. For SU(2) the weight of the traced fermions stays positive, so this case is only a test. Without `--moving` the baryons start at fixed sites. With it the state is a superposition of one determinant for every choice of even sites. The energy is a ratio of two quadratic forms in the amplitudes, so the best ones for given orbitals come from a generalized eigenvalue problem with sampled matrices. It gives the amplitudes at the start of the minimization, which then changes them together with the orbitals. With `--starts pairs` only the sets without an exchanged pair of sites have amplitudes at the start. The sampled matrices are noisy, so the problem is not solved again later: on 4×4 with SU(3) a second solution between two stages raised the energy of single runs by up to 0.18 per site. The runs in the tables below were made before this change and solved it at the start of each of the three stages. With `--hops`, `--moving` gives no superposition. Instead, the fermions of an added baryon can also hop from their site to any empty site, with free amplitudes that are zero at the start. This works with `--smaller` too, where these amplitudes start again at zero on the larger lattice.
 
 Energies per site for SU(2), two seeds for the moving pairs:
 
@@ -403,6 +403,15 @@ The variance of the energy per site at $g^2=2$ and 4, means of the seeds:
 - **The 8×8 runs are not converged.** They have 150 steps on that lattice, and the energy still fell in the last stage. `--hops 2` was not run on 8×8.
 - **A product of independent corrections is not allowed.** It would correct distant places independently, but it is not linear in the determinants, so it violates Gauss's law. The test of the gauge symmetry in `tests/test_joint.py` fails for it.
 
+**An added baryon needs hops from its site to every empty site.** All neighbors of an added baryon are full, so it cannot leave its site by hops along links. Energies per site with one baryon on 4×4 at $m=0.1$, two seeds each, one for `pairs`:
+
+| $g^2$ | `--hops 2` | `--hops 2 --moving` | `--starts pairs --moving` |
+|---|---|---|---|
+| 2 | 1.2010(1), 1.2011(1) | 1.2000(1), 1.1999(1) | 1.2004 |
+| 4 | 0.4573(1), 0.4573(1) | 0.4574(1), 0.4574(1) | 0.4576 |
+
+At $g^2=2$ this lowers the energy by 0.001 per site, below that of `pairs`. At $g^2=4$ there is no difference. The number of amplitudes grows with the volume, not with a power of it.
+
 **Energy of one added baryon**, $E_1-E_0$ for the whole lattice at $m=0.1$, with statistical errors, and with the means of the seeds on 4×4:
 
 | lattice | $g^2=2$ | $g^2=4$ |
@@ -411,6 +420,7 @@ The variance of the energy per site at $g^2=2$ and 4, means of the seeds:
 | 4×4 | 1.365(2) | 1.117(2) |
 | 6×6 | 1.381(5) | 1.124(4) |
 | 4×4, `pairs` with momentum, one seed | 1.360(2) | 1.122(1) |
+| 4×4, `--hops 2 --moving` | 1.353(1) | 1.120(1) |
 
 The seeds on 4×4 differ by up to 0.0006 per site. A difference of 0.0003 per site on 6×6 would be 0.01 in total, so the change from 4×4 to 6×6 is not resolved. On 4×4 `pairs` changes the values by 0.005 if both forms are minimized with momentum. With plain steps `pairs` gives 1.382 and 1.139, so most of that difference comes from the minimization. `pairs` was not run on 6×6. The exact value at $g^2=2$ is not converged in the flux. At $m=0.5$ the single 6×6 run with one baryon has 0.7477(1) and −0.0656(1) per site at $g^2=2$ and 4.
 
