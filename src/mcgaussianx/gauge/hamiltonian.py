@@ -142,7 +142,7 @@ class KogutSusskind:
         fields = _on_fields(lattice, links, on)
         weights = jnp.broadcast_to(self.g2 / 2, lattice.n_links * lattice.group.dimension)
         return (
-            Kinetic(weights, fields.move),
-            hopping(bonds, fields.amplitudes, (self.t, self.mu), on=on),
+            Kinetic(weights, fields.move, batch=256),  # as fast as all directions together on an A100, with less memory
+            hopping(bonds, fields.amplitudes, (self.t, self.mu), on=on, along_links=True),
             _Potential(self, fields),
         )

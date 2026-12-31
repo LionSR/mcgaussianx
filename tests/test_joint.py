@@ -210,6 +210,31 @@ def test_hops_of_whole_sites_are_a_sum_of_determinants():
     np.testing.assert_allclose(psi((1, 2), hops=1, amplitude=0j, jumps=jumps), expected, rtol=1e-10)
 
 
+@pytest.mark.parametrize(("group", "shape", "extra"), [(SU3(), (4, 2), 1), (SU2(), (2, 2, 2), 0)], ids=["2D", "3D"])
+def test_hopping_with_one_factorization_per_link(group, shape, extra):
+    """All moves of a fermion together against one wavefunction for every move."""
+    lattice = GaugeLattice(shape, group=group, staggered=True)
+    even, odd = lattice.sublattices
+    moving = tuple(map(int, even[:extra]))
+    matter = GaugeMatter(lattice, (tuple(sorted([*map(int, odd), *moving])),), degree=3)
+    state = GaugeBackflow(matter, width=4, hops=2, moving=moving).state(matter.state(hopping=1.0))
+    leaves, tree = jax.tree.flatten(state.params)
+    keys = jax.random.split(jax.random.key(0), len(leaves))
+    leaves = [v + 0.1 * jax.random.normal(k, v.shape) for k, v in zip(keys, leaves, strict=True)]
+    state = dataclasses.replace(state, params=jax.tree.unflatten(tree, leaves))
+    n = jnp.arange(lattice.n_sites * group.colors) < group.colors * len(matter.occupied[0])
+    c = {
+        "link": group.random(jax.random.key(1), (lattice.n_links,)),
+        "fermion": jax.random.permutation(jax.random.key(2), n.astype(int)),
+    }
+    H = KogutSusskind(lattice, *(jnp.asarray(v) for v in (1.0, 1.0, 0.7, 0.1)), jnp.zeros(1)).sampled()[1]
+    U = H.amplitude(H.params, c)
+    moved, elements = Hopping(U, H.bonds).connected(c["fermion"])
+    here = state.log_psi(state.params, c)
+    ratios = jax.vmap(lambda n: jnp.exp(state.log_psi(state.params, {**c, "fermion": n}) - here))(moved)
+    np.testing.assert_allclose(H.local(state, c), elements @ ratios, rtol=1e-9)
+
+
 def test_moving_fermions_at_a_zero_of_the_wavefunction():
     """Orbitals with one hop from the fixed site 0 vanish at the site across the plaquette."""
     lattice = GaugeLattice((4, 4), group=SU2())

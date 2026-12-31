@@ -14,6 +14,9 @@ each accepted or rejected on its own, which leaves the joint distribution invari
 the states of `gaussianx.vqs.conditional`. Its arrays may change between calls. The functions
 it contains and `observe` are part of the compiled program, so define them once, outside loops:
 a new `lambda` compiles again.
+
+If JAX sees several devices, for example the GPUs of one node, the chains and samples are divided equally among them,
+see `over_samples`. The random numbers and the results are those of one device, up to rounding.
 """
 
 import warnings
@@ -24,6 +27,7 @@ from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax import Array
 from jax.extend.core import jaxpr_as_fun
 from jax.interpreters.partial_eval import partial_eval_jaxpr_nounits
@@ -101,10 +105,30 @@ def _positions(state: Any, x: Any) -> Any:
     return x
 
 
+def over_samples(f: Callable, *xs: Any, chunk: int | None = None) -> Any:
+    """`jax.vmap(f)(*xs)` on all local devices, with at most `chunk` samples at a time on each of them.
+
+    A number of samples that is not a multiple of the number of devices stays on one device.
+    """
+
+    def batch(*xs):
+        return jax.vmap(f)(*xs) if chunk is None else jax.lax.map(lambda x: f(*x), xs, batch_size=chunk)
+
+    devices = jax.local_devices()
+    n = len(jax.tree.leaves(xs)[0])
+    # Inside the `shard_map` of a caller the devices are taken.
+    if len(devices) == 1 or n % len(devices) or jax.sharding.get_abstract_mesh().manual_axes:
+        return batch(*xs)
+    mesh, spec = jax.sharding.Mesh(np.array(devices), ("samples",)), jax.sharding.PartitionSpec("samples")
+    # Every device runs its own loops, so no value is the same on all of them by construction.
+    shared = jax.shard_map(batch, mesh=mesh, in_specs=spec, out_specs=spec, check_vma=False)
+    # Outside `jit`, a `shard_map` compiles every single operation of `f` by itself.
+    return jax.jit(shared)(*xs)
+
+
 def observed(observe: Callable, state: Any, x: Any, chunk: int | None) -> Any:
-    """`observe` for a batch of configurations, `chunk` of them at a time."""
-    one = partial(observe, state)
-    return jax.vmap(one)(x) if chunk is None else jax.lax.map(one, x, batch_size=chunk)
+    """`observe` for a batch of configurations, see `over_samples`."""
+    return over_samples(partial(observe, state), x, chunk=chunk)
 
 
 def _warn_of_drift(chains: Chains) -> None:
@@ -130,7 +154,7 @@ class Metropolis:
     def init(self, key: Array, state: Any, x: Any) -> Chains:
         """Start chains at the configurations `x`, whose leading axis counts the chains."""
         try:
-            log_p = jax.vmap(state.log_probability)(x)
+            log_p = over_samples(state.log_probability, x)
         except (TypeError, ValueError, IndexError) as error:
             raise ValueError(
                 "x must hold one configuration per chain, with the chains along the first axis."
@@ -147,7 +171,7 @@ class Metropolis:
         rates = []
         for block, scale, k in zip(self.blocks, scales, jax.random.split(key, len(self.blocks)), strict=True):
             advance = partial(block.advance, state, scale)
-            x, log_p, rate = jax.vmap(advance)(x, log_p, jax.random.split(k, len(log_p)))
+            x, log_p, rate = over_samples(advance, x, log_p, jax.random.split(k, len(log_p)))
             rates.append(jnp.mean(rate))
         return x, log_p, tuple(rates)
 
@@ -163,7 +187,7 @@ class Metropolis:
         return chains._replace(scales=self._tune(chains.scales, chains.acceptance, gain))
 
     def _finish(self, state: Any, x: Any, log_p: Array, scales: tuple, rates: tuple, key: Array) -> Chains:
-        drift = jnp.max(jnp.abs(jax.vmap(state.log_probability)(x) - log_p))
+        drift = jnp.max(jnp.abs(over_samples(state.log_probability, x) - log_p))
         return Chains(x, scales, tuple(jnp.mean(r) for r in rates), drift, key)
 
     def warmup(self, state: Any, chains: Chains, sweeps: int) -> Chains:
@@ -182,7 +206,7 @@ class Metropolis:
             x, log_p, rates = self._sweep(state, scales, x, log_p, k)
             return (x, log_p, self._tune(scales, rates, 2 / (1 + t) ** 0.6)), rates
 
-        carry = chains.x, jax.vmap(state.log_probability)(chains.x), chains.scales
+        carry = chains.x, over_samples(state.log_probability, chains.x), chains.scales
         inputs = jnp.arange(sweeps), jax.random.split(start, sweeps)
         (x, log_p, scales), rates = jax.lax.scan(step, carry, inputs)
         return self._finish(state, x, log_p, scales, rates, key)
@@ -222,7 +246,7 @@ class Metropolis:
             carry, rates = jax.lax.scan(sweep, carry, jax.random.split(k, thin))
             return carry, (observed(observe, state, carry[0], chunk), rates)
 
-        carry = chains.x, jax.vmap(state.log_probability)(chains.x)
+        carry = chains.x, over_samples(state.log_probability, chains.x)
         (x, log_p), (values, rates) = jax.lax.scan(draw, carry, jax.random.split(start, draws))
         values = jax.tree.map(lambda v: jnp.swapaxes(v, 0, 1), values)
         return self._finish(state, x, log_p, chains.scales, rates, key), values

@@ -174,7 +174,7 @@ The orbitals are a polynomial of the covariant hopping matrix applied to the str
 - Fermions that are not Gaussian at fixed field, such as the repulsive Hubbard model, need a variational state. Their energies are upper bounds up to the statistical error.
 - `LocalSweep` needs a bound on the spectrum that holds for every field.
 - There is no replica exchange for `ClassicalField` yet. Close to a transition, start half of the chains ordered and half disordered and compare them by R-hat, as the Falicov-Kimball benchmark does.
-- Chains can be split over several GPUs by sharding the leading axis of `x0`. Use a mesh with `AxisType.Auto`. This was tried on two simulated CPU devices, not on real GPUs.
+- If JAX sees several GPUs on one node, the chains and samples are divided equally among them. The number of chains must be a multiple of the number of GPUs, otherwise one GPU does everything. A step of the SU(3) minimization on 8×8 with 256 samples takes 16.1 s on one A100 and 4.8 s on four. Several nodes were not tried.
 - `NeuralGaussianPEPS` is experimental: optimizations from different seeds do not agree yet.
 - Two species of fermions that start from a Néel state miss its spin fluctuations. At strong coupling their energy is far above the exact one. `sample_both` with a factor can add them; this was tried on 2×2 only.
 - The SU(2) code is checked on one link, one plaquette without fermions, for gauge invariance, and against second-order perturbation theory at strong coupling. At intermediate coupling there is no exact reference with fermions, and the total energies of a published calculation differ from ours ([`benchmarks/su2_matter`](benchmarks/su2_matter/)).

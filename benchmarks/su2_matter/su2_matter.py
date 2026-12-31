@@ -7,6 +7,7 @@ Energies are per site. With `--dimension 3` the lattice is cubic, and with `--pu
     python su2_matter.py run --g2 2.828427 --L 8      # about two minutes on an A100
     python su2_matter.py run --g2 2.828427 --L 2 --backflow    # fermions sampled, not in the paper
     python su2_matter.py run --g2 2.828427 --L 8 --maps --backflow --smaller 4 --single
+    python su2_matter.py run --g2 2.828427 --L 12 --maps --backflow --smaller 8 --start data/<state of L=8>.eqx --single
     python su2_matter.py run --g2 4 --L 4 --colors 3 --maps --backflow --single --baryons 1
     python su2_matter.py run --g2 2 --L 4 --dimension 3 --pure --maps
     python su2_matter.py collect data
@@ -140,19 +141,25 @@ def starting_sites(args, lattice, occupied):
     return tuple(dict.fromkeys(tuple(sorted(A)) for A in sets))
 
 
-def sample_fermions(args, lattice, H, traced, links, start=None):
-    """Let the orbitals of the optimized state depend on the occupations, and minimize again with both sampled.
-
-    `start` are parameters from a smaller lattice. Then fewer steps with fewer samples are enough.
-    Returns the state, the sampler, configurations to start from, the energies per site and the observables.
-    """
+def sampled_state(args, lattice, traced):
+    """The traced state with orbitals that depend on the occupations, before their minimization."""
     superposed = args.starts or (args.moving and not args.hops)
     starts = starting_sites(args, lattice, traced.matter.occupied[0]) if superposed else ()
     charges = {"charges": tuple(args.charges), "determinants": args.determinants}
     added = [x for x in traced.matter.occupied[0] if lattice.signs[x] > 0]
     moving = tuple(added) if args.moving and args.hops else ()
     ansatz = GaugeBackflow(traced.matter, width=args.width, starts=starts, hops=args.hops, moving=moving, **charges)
-    joint = ansatz.state(traced, jax.random.key(args.seed), string=args.string)
+    return ansatz.state(traced, jax.random.key(args.seed), string=args.string)
+
+
+def sample_fermions(args, lattice, H, traced, links, start=None, checkpoint=None):
+    """Let the orbitals of the optimized state depend on the occupations, and minimize again with both sampled.
+
+    `start` are parameters from a smaller lattice. Then fewer steps with fewer samples are enough.
+    With a file `checkpoint`, a job that was stopped continues after the last finished stage.
+    Returns the state, the sampler, configurations to start from, the energies per site and the observables.
+    """
+    joint = sampled_state(args, lattice, traced)
     if start is not None:
         # The jumps of an added baryon differ in number, and start again at zero.
         joint = copy.replace(joint, params=start | {k: v for k, v in joint.params.items() if k == "jumps"})
@@ -170,15 +177,26 @@ def sample_fermions(args, lattice, H, traced, links, start=None):
     if args.charges:
         first["charge"] = jnp.tile(jnp.array([1, 0, 0, 1]), (len(links), len(args.charges) // 2))
     chains = sampler.warmup(joint, sampler.init(jax.random.key(args.seed), joint, first), args.warmup)
-    history, key = [], jax.random.key(args.seed + 1)
-    if starts:
+    key = jax.random.key(args.seed + 1)
+    if joint.log_psi.__self__.starts:
         solved = comb(lattice.n_sites // 2, args.baryons) if args.moving else 1
         joint, chains = lowest_superposition(args, joint, terms, sampler, chains.x, jax.random.fold_in(key, 0), solved)
     steps = (args.backflow_steps if start is None else args.large_steps) // 3
     block = args.refresh or max(steps, 1)
     sgd = cache(optax.sgd)  # `mc.minimize` compiles again for a new optimizer
     stages = ((0.02, 1e-2), (0.02, 1e-3), (0.005, 1e-3))
-    for step, shift in stages:
+
+    def without_keys(chains, key):
+        """The random keys as numbers, since a file cannot hold them otherwise."""
+        keys = jax.random.key_data(jnp.stack((key, chains.key)))
+        return {"chains": chains._replace(key=keys[1]), "keys": keys}
+
+    def advance(saved):
+        """One stage of the minimization."""
+        state = copy.replace(joint, params=saved["params"])
+        key, chain_key = jax.random.wrap_key_data(saved["keys"])
+        chains = saved["chains"]._replace(key=chain_key)
+        step, shift = stages[saved["stage"]]
         shift = max(shift, args.shift)
         rate, values = sgd(min(step, 0.8 * float(H.longest_step)), momentum=args.momentum or None), []
         for done in range(0, max(steps, 1), block):
@@ -187,9 +205,9 @@ def sample_fermions(args, lattice, H, traced, links, start=None):
                 key, k = jax.random.split(key)
                 new = lattice.random(k, (len(links),))
                 x = chains.x | {"link": chains.x["link"].at[::8].set(new[::8])}
-                chains = sampler.warmup(joint, chains._replace(x=x), args.warmup // 4)
-            joint, chains, h = mc.minimize(
-                joint,
+                chains = sampler.warmup(state, chains._replace(x=x), args.warmup // 4)
+            state, chains, h = mc.minimize(
+                state,
                 terms,
                 sampler,
                 chains,
@@ -202,8 +220,23 @@ def sample_fermions(args, lattice, H, traced, links, start=None):
                 single=args.single,
             )
             values.append(np.asarray(h.value) / lattice.n_sites)
-        history.append(np.concatenate(values))
-        print(f"backflow {history[-1][-10:].mean():.5f}", flush=True)
+        history = saved["history"].copy()
+        history[saved["stage"]] = np.concatenate(values)
+        print(f"backflow {history[saved['stage'], -10:].mean():.5f}", flush=True)
+        stage = saved["stage"] + 1
+        return {"stage": stage, "params": state.params, **without_keys(chains, key), "history": history}
+
+    saved = {"stage": 0, "params": joint.params, **without_keys(chains, key), "history": np.zeros((len(stages), steps))}
+
+    def finished(saved):
+        return saved["stage"] == len(stages)
+
+    if checkpoint is None:
+        while not finished(saved):
+            saved = advance(saved)
+    else:
+        saved = ex.Run(checkpoint.parent).checkpointed(saved, advance, finished, checkpoint.name)
+    joint, history = copy.replace(joint, params=saved["params"]), list(saved["history"])
 
     def observe(state, c):
         total = sum(term.local(state, c) for term in terms)
@@ -286,6 +319,32 @@ def trace_fermions(args, lattice, H, state):
     return state, sampler, start(state, len(history), 2 * args.warmup), history, mixed
 
 
+def file_name(args) -> str:
+    """The name of the files of a calculation, without their extension."""
+    kind = (
+        f"_d{args.dimension}" * (args.dimension != 2)
+        + "_pure" * args.pure
+        + f"_su{args.colors}" * (args.colors != 2)
+        + f"_b{args.baryons}" * bool(args.baryons)
+        + "_maps" * args.maps
+        + "_backflow" * args.backflow
+    )
+    kind += f"_n{args.backflow_steps}" * (args.backflow and args.backflow_steps != 450)
+    kind += f"_mom{args.momentum:g}" * bool(args.momentum) + f"_shift{args.shift:g}" * bool(args.shift)
+    kind += f"_h{args.width}" * (args.backflow and args.width != 16)
+    kind += "_moving" * args.moving + "".join(f"_{s}" for s in args.starts) + f"_hops{args.hops}" * bool(args.hops)
+    kind += f"_charges{'-'.join(map(str, args.charges))}" * bool(args.charges)
+    kind += "_string" * args.string
+    kind += f"_d{args.determinants}" * (bool(args.charges) and args.determinants != 4)
+    kind += f"_r{args.refresh}" * bool(args.refresh)
+    kind += f"_from{args.smaller}" * bool(args.smaller) + f"_w{args.fermion_electric:g}" * (args.fermion_electric != 1)
+    return f"L{args.L}_g{args.g2:.4g}_t{args.t:g}_m{args.mass:g}{kind}_s{args.seed}"
+
+
+def checkpoint(args) -> Path:
+    return args.out / f"{file_name(args)}.checkpoint"
+
+
 def run(args) -> None:
     clock = time.perf_counter()
     key = jax.random.key(args.seed)
@@ -295,15 +354,19 @@ def run(args) -> None:
         small = argparse.Namespace(**vars(args) | {"L": args.smaller, "smaller": 0})
         little, h, first = problem(small)
         matter = first.matter
-        first, _, chains, *_ = trace_fermions(small, little, h, first)
-        first = sample_fermions(small, little, h, first, chains.x)[0]
+        if args.start:
+            first = sampled_state(small, little, first)
+            first = copy.replace(first, params=ex.Run(args.start.parent).load_state(first.params, args.start.name))
+        else:
+            first, _, chains, *_ = trace_fermions(small, little, h, first)
+            first = sample_fermions(small, little, h, first, chains.x, checkpoint=checkpoint(small))[0]
         grown = first.params | {"control": state.matter.enlarged(first.params["control"], matter)}
         print(f"smaller lattice {time.perf_counter() - clock:.0f} s", flush=True)
     state, sampler, chains, history, mixed = trace_fermions(args, lattice, H, state)
 
     if args.backflow:
         links = chains.x if grown is None else mixed(jax.random.fold_in(key, 99))
-        state, sampler, x, history, observe = sample_fermions(args, lattice, H, state, links, grown)
+        state, sampler, x, history, observe = sample_fermions(args, lattice, H, state, links, grown, checkpoint(args))
         x["link"] = mixed(jax.random.fold_in(key, 100))
         chains = sampler.init(jax.random.fold_in(key, 101), state, x)
         chains = sampler.warmup(state, chains, 2 * args.warmup)
@@ -371,25 +434,8 @@ def run(args) -> None:
     row["drift_of_energy"] = drift if args.backflow else drift / lattice.n_sites
     row["seconds"] = round(time.perf_counter() - clock, 1)
     args.out.mkdir(parents=True, exist_ok=True)
-    kind = (
-        f"_d{args.dimension}" * (args.dimension != 2)
-        + "_pure" * args.pure
-        + f"_su{args.colors}" * (args.colors != 2)
-        + f"_b{args.baryons}" * bool(args.baryons)
-        + "_maps" * args.maps
-        + "_backflow" * args.backflow
-    )
-    kind += f"_n{args.backflow_steps}" * (args.backflow and args.backflow_steps != 450)
-    kind += f"_mom{args.momentum:g}" * bool(args.momentum) + f"_shift{args.shift:g}" * bool(args.shift)
-    kind += f"_h{args.width}" * (args.backflow and args.width != 16)
-    kind += "_moving" * args.moving + "".join(f"_{s}" for s in args.starts) + f"_hops{args.hops}" * bool(args.hops)
-    kind += f"_charges{'-'.join(map(str, args.charges))}" * bool(args.charges)
-    kind += "_string" * args.string
-    kind += f"_d{args.determinants}" * (bool(args.charges) and args.determinants != 4)
-    kind += f"_r{args.refresh}" * bool(args.refresh)
-    kind += f"_from{args.smaller}" * bool(args.smaller) + f"_w{args.fermion_electric:g}" * (args.fermion_electric != 1)
-    name = f"L{args.L}_g{args.g2:.4g}_t{args.t:g}_m{args.mass:g}{kind}_s{args.seed}.json"
-    (args.out / name).write_text(json.dumps(row, indent=1) + "\n")
+    ex.Run(args.out).save_state(state.params, f"{file_name(args)}.eqx")
+    (args.out / f"{file_name(args)}.json").write_text(json.dumps(row, indent=1) + "\n")
     print(json.dumps(row), flush=True)
 
 
@@ -547,6 +593,7 @@ if __name__ == "__main__":
     r.add_argument("--string", action="store_true", help="with --charges, start from an unbroken string")
     r.add_argument("--determinants", type=int, default=4, help="with --charges, the number of determinants")
     r.add_argument("--smaller", type=int, default=0, help="with --backflow, optimize first on a lattice of this size")
+    r.add_argument("--start", type=Path, help="with --smaller, the .eqx file of its optimized state")
     r.add_argument("--large-steps", type=int, default=150, help="with --smaller, steps on the lattice of size L")
     r.add_argument("--single", action="store_true", help="minimize the backflow in single precision")
     r.add_argument("--width", type=int, default=16, help="channels of the network of the backflow")
@@ -573,6 +620,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.call is run and (args.smaller or args.refresh or args.momentum) and not args.backflow:
         parser.error("--smaller, --refresh and --momentum need --backflow")
+    if args.call is run and args.start and not args.smaller:
+        parser.error("--start needs --smaller")
     if args.call is run and args.charges and not args.backflow:
         parser.error("--charges needs --backflow")
     if args.call is run and args.string and not args.charges:

@@ -18,7 +18,7 @@ from gaussianx.vqs.conditional import Amplitude, Conditional, pure_metric
 from jax import Array
 from jax.flatten_util import ravel_pytree
 
-from .sampling import Chains, observed
+from .sampling import Chains, observed, over_samples
 
 __all__ = [
     "FlowEstimate",
@@ -105,7 +105,7 @@ def _tangents(log_psi, params, x, local, weights, clip, chunk) -> _Tangents:
         value = log_psi(unravel(theta), z)
         return jnp.stack((value.real, value.imag)) if jnp.iscomplexobj(value) else value[None]
 
-    J = jax.lax.map(lambda z: jax.jacrev(parts)(flat, z), x, batch_size=chunk)
+    J = over_samples(lambda z: jax.jacrev(parts)(flat, z), x, chunk=chunk)
     n = len(local)
     w = jnp.full(n, 1 / n, J.dtype) if weights is None else weights / jnp.sum(weights)
     energy = jnp.sum(w * local)

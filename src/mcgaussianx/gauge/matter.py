@@ -341,10 +341,10 @@ class GaugeMatter:
 
     def frames(self, params: dict, theta: Array) -> tuple[Array, ...]:
         """Occupied orbitals of every determinant, not normalized. The rows are ordered by species, sites, colors."""
-        return self._frames(params, self.lattice.hop(self.backflow(params["links"], self.lattice, theta)))
+        return self._frames(params, self.backflow(params["links"], self.lattice, theta))
 
-    def _frames(self, params: dict, hop: Callable) -> tuple[Array, ...]:
-        dtype = jnp.result_type(params["g"], 1j)
+    def _frames(self, params: dict, links: Array) -> tuple[Array, ...]:
+        hop, dtype = self.lattice.hop(links), jnp.result_type(links, 1j)
 
         def orbitals(g, D):
             return orbitals_from_sites(g, hop, self.lattice, np.argmax(D, axis=0), dtype)
@@ -362,10 +362,10 @@ class GaugeMatter:
         """
         lattice, hop = self.lattice, self.lattice.hop(links)
         full = [self._full_sublattice(o) for o in self.occupied]
-        if self.canted or None in full:
-            return sum(log_det(F.conj().T @ F) for F in self._frames(params, hop))
+        if self.canted or None in full or jnp.iscomplexobj(params["g"]):
+            return sum(log_det(F.conj().T @ F) for F in self._frames(params, links))
         fixed, constant = jax.lax.stop_gradient((params, links))
-        value = sum(log_det(F.conj().T @ F) for F in self._frames(fixed, lattice.hop(constant)))
+        value = sum(log_det(F.conj().T @ F) for F in self._frames(fixed, constant))
         expansion = 0
         for g, sites, side in zip(params["g"], self.occupied, full, strict=True):
             extra = color_columns(np.setdiff1d(sites, lattice.sublattices[side]), lattice.group.colors)

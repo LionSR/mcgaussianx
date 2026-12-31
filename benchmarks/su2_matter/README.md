@@ -451,6 +451,7 @@ python su2_matter.py run --colors 3 --baryons 2 --moving --g2 4 --L 4 --maps --b
 python su2_matter.py run --colors 3 --g2 4 --mass 0.1 --L 6 --maps --backflow --single --momentum 0.9 --shift 0.01 --chunk 32 --draws 64    # 2.3 hours
 python su2_matter.py run --colors 3 --g2 4 --mass 0.1 --L 8 --smaller 4 --maps --backflow --single --momentum 0.9 --shift 0.01 --chunk 16 --draws 16    # 3 hours
 python su2_matter.py run --colors 3 --hops 2 --g2 4 --mass 0.1 --L 4 --maps --backflow --single --momentum 0.9 --shift 0.01 --chunk 8 --draws 64    # 1 hour
+python su2_matter.py run --colors 3 --hops 2 --g2 4 --mass 0.1 --L 12 --smaller 8 --start data/<name of the 8x8 run>.eqx --maps --backflow --single --momentum 0.9 --shift 0.01 --chunk 4 --draws 64
 python su2_matter.py run --colors 3 --starts pairs --g2 4 --mass 0.1 --L 2 --maps --backflow --single --draws 64    # 8 minutes
 python sectors.py --g2 4    # 10 minutes
 python su2_matter.py run --g2 4 --mass 2 --L 4 --charges 0 9 --string --maps --backflow --single --chunk 32 --draws 64    # 55 minutes
@@ -464,5 +465,7 @@ python exact.py --largest 5 --flux 16 --g2 2       # 40 minutes and 123 GB with 
 ```
 
 With traced fermions, every stage of the optimization and the final sampling start new chains, half of them at random configurations. With `--backflow` the chains continue through the optimization, except with `--refresh`, and only the final sampling starts new ones. `phase_diagram.py flux` starts all chains in the sector of `--start` and continues them. It then measures again from both sectors (`*_both`). One random seed per point, except where noted.
+
+With `--backflow` the optimized parameters are saved next to the results as `.eqx`, and `--start` continues from them on a larger lattice. A run that was stopped continues after the last of its three stages when the same command is given again. The times above were measured before the kinetic energies became faster. A step of the SU(3) minimization on 8×8 with `--hops 2` and 256 samples now takes 16 s on one A100, and 4.8 s on the four of one node.
 
 `published.csv` and `published_phase.csv` contain numbers from the released data (CC BY 4.0).
