@@ -138,3 +138,17 @@ def test_complex_parameters_and_an_exact_state():
     assert energy[0] > -0.8 and energy[-1] < -0.999
     exact = 1j * np.pi / 4 * np.sign(ground.imag)
     np.testing.assert_allclose(descend(exact, 1)[0], exact, atol=1e-14)
+
+
+def test_two_calls_with_the_memory_of_the_optimizer_are_one():
+    H, _ = rabi()
+    state = cd.Amplitude(jnp.array([0.5, 1.0, -1.0, 0.5, -0.5]), two_branches)
+    sampler = mc.Metropolis([mc.Block(mc.flip(), "spin"), mc.Block(mc.translate(1.0), "x", 2)])
+    chains = sampler.init(jax.random.key(0), state, {"spin": jnp.ones((8, 1)), "x": jnp.zeros((8, 1))})
+    settings = {"draws": 2, "natural": True, "keep_memory": True}
+    optimizer = optax.sgd(0.05, momentum=0.9)
+    whole, *_ = mc.minimize(state, H, sampler, chains, optimizer, steps=6, **settings)
+    memory = None
+    for _ in range(2):
+        state, chains, _, memory = mc.minimize(state, H, sampler, chains, optimizer, steps=3, memory=memory, **settings)
+    np.testing.assert_allclose(state.params, whole.params, rtol=1e-12)

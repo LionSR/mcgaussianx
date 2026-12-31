@@ -231,7 +231,10 @@ def _like(tree: Any, other: Any) -> Any:
     return jax.tree.map(lambda v, w: v if v.dtype == w.dtype else v.astype(w.dtype), tree, other)
 
 
-@partial(jax.jit, static_argnames=("sampler", "optimizer", "steps", "draws", "thin", "natural", "chunk", "single"))
+@partial(
+    jax.jit,
+    static_argnames=("sampler", "optimizer", "steps", "draws", "thin", "natural", "chunk", "single", "keep_memory"),
+)
 def minimize(
     state: Any,
     operators: tuple,
@@ -248,7 +251,9 @@ def minimize(
     clip: float | None = None,
     chunk: int | None = None,
     single: bool = False,
-) -> tuple[Any, Chains, History]:
+    memory: Any = None,
+    keep_memory: bool = False,
+) -> tuple[Any, ...]:
     r"""Minimize the energy, or $E-TS$, over all arrays of `state`, in one compiled loop.
 
     Every step continues the chains with the current parameters, stores `draws` configurations
@@ -265,10 +270,14 @@ def minimize(
     GPU. The parameters and the linear system of `natural` keep the precision of `state`. Evaluate the final state in
     double precision.
 
+    A long minimization can be divided into several calls, for example to save it or to print its progress. With
+    `keep_memory=True` the memory of the optimizer, such as its momentum, is returned as well. Given as `memory` to the
+    next call, the steps are the same as in one call.
+
     Returns
     -------
     tuple
-        The final state, its chains and the `History`.
+        The final state, its chains, the `History` and, with `keep_memory`, the memory of the optimizer.
     """
     pure = isinstance(state, Amplitude)
     if clip is not None and not pure:
@@ -327,9 +336,10 @@ def minimize(
         return (optax.apply_updates(state, update), sampler.adapt(chains), memory), record
 
     double = chains.drift.dtype
-    carry = state, _cast(chains, jnp.float32) if single else chains, optimizer.init(state)
-    (state, final, _), history = jax.lax.scan(step, carry, length=steps)
-    return state, _like(final, chains) if single else final, history
+    carry = state, _cast(chains, jnp.float32) if single else chains, optimizer.init(state) if memory is None else memory
+    (state, final, memory), history = jax.lax.scan(step, carry, length=steps)
+    result = state, _like(final, chains) if single else final, history
+    return (*result, memory) if keep_memory else result
 
 
 @partial(jax.jit, static_argnames=("model", "chunk"))
