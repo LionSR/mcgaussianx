@@ -80,8 +80,8 @@ from gaussianx.vqs.conditional import Amplitude
 from gaussianx.vqs.occupations import log_slater
 from jax import Array
 
-from .maps import check_network, convolve, real_parts
-from .matter import BOUND, GaugeMatter, GaugeState, color_columns, log_det, orbitals_from_sites, solve_and_det
+from .maps import check_network, convolve, random_kernel, real_parts
+from .matter import GaugeMatter, GaugeState, color_columns, log_det, orbitals_from_sites, solve_and_det
 
 __all__ = ["GaugeBackflow"]
 
@@ -346,24 +346,26 @@ class GaugeBackflow:
 
     @property
     def _outputs(self) -> int:
-        """Per site and kind of row: corrections of all coefficients and of the hops along two axes, real and imaginary.
+        """Per site and kind of row: corrections of all coefficients and of the hops along every axis, real and imaginary.
 
-        With `hops` two more, for the amplitudes of the links.
+        With `hops` as many more, for the amplitudes of the links.
         """
-        return 2 * self._rows * (self.matter.degree + 1 + 2 + 2 * bool(self.hops))
+        return 2 * self._rows * (self.matter.degree + 1 + self.matter.lattice.dimension * (1 + bool(self.hops)))
 
     def init(self, key: Array) -> dict:
         """Random hidden layers and zero output, so that the corrections start at zero."""
-        inputs = self._rows + 1 + 3 * (1 + self.matter.lattice.group.complex_traces)
+        lattice = self.matter.lattice
+        loops = len(lattice.planes) + lattice.dimension  # plaquettes and closed lines
+        inputs = self._rows + 1 + loops * (1 + lattice.group.complex_traces)
         sizes = [inputs, *[self.width] * self.layers]
         hidden = [
             {
-                "kernel": jax.random.normal(k, (b, a, self.kernel, self.kernel)) / np.sqrt(a * self.kernel**2),
+                "kernel": random_kernel(k, lattice, b, a, self.kernel),
                 "bias": jnp.zeros(b),
             }
             for k, a, b in zip(jax.random.split(key, self.layers), sizes[:-1], sizes[1:], strict=True)
         ]
-        return {"hidden": hidden, "out": jnp.zeros((self._outputs, sizes[-1], self.kernel, self.kernel))}
+        return {"hidden": hidden, "out": jnp.zeros((self._outputs, sizes[-1], *(self.kernel,) * lattice.dimension))}
 
     def corrections(self, params: dict, links: Array, n: Array) -> tuple[Array, Array, Array]:
         r"""$\delta_m(x)$ of shape `(rows, degree + 1, sites)` and $a_l$ of shape `(rows, links)`, see `_rows`.
@@ -373,18 +375,20 @@ class GaugeBackflow:
         """
         lattice, species = self.matter.lattice, len(self.matter.occupied)
         number = n.reshape(species, lattice.n_sites, -1).sum(-1) * 2 / lattice.group.colors - 1
-        traces = jnp.concatenate((lattice.plaquette_traces(links)[None], lattice.lines_through(links)))
+        traces = jnp.concatenate(
+            (lattice.plaquette_traces(links).reshape(-1, lattice.n_sites), lattice.lines_through(links))
+        )
         if self.charges:
             number = jnp.concatenate((number, jnp.zeros((1, lattice.n_sites)).at[0, np.array(self.charges)].set(1)))
         image = jnp.concatenate((number, lattice.signs[None], *real_parts(lattice, traces)), dtype=links.dtype)
         image = image.reshape(-1, *lattice.shape)
         for depth, layer in enumerate(params["hidden"]):
-            new = jnp.tanh(convolve(layer["kernel"], image) + layer["bias"][:, None, None])
+            new = jnp.tanh(convolve(layer["kernel"], image, layer["bias"]))
             image = image + new if depth else new
         real, imag = convolve(params["out"], image).reshape(2, self._rows, -1, lattice.n_sites)
         out = real + 1j * imag
         orders = self.matter.degree + 1
-        delta, amplitudes, site_hops = jnp.split(out, [orders, orders + 2], axis=1)
+        delta, amplitudes, site_hops = jnp.split(out, [orders, orders + lattice.dimension], axis=1)
         return delta, amplitudes.reshape(self._rows, -1), site_hops.reshape(self._rows, -1)
 
     def log_psi(self, params: dict, c: dict) -> Array:
@@ -526,9 +530,7 @@ class GaugeBackflow:
         """Coefficients of the vacuum times the shortest strings between the charges of each pair, for one determinant."""
         lattice = self.matter.lattice
         a, b = (
-            np.array(np.unravel_index(self.charges, lattice.shape))
-            .reshape(len(lattice.shape), -1, 2)
-            .transpose(2, 0, 1)
+            np.array(np.unravel_index(self.charges, lattice.shape)).reshape(lattice.dimension, -1, 2).transpose(2, 0, 1)
         )
         steps = np.abs(a - b)
         if lattice.periodic:
@@ -539,7 +541,7 @@ class GaugeBackflow:
         # Without the signs of the hops, in which shortest paths would cancel. T_n(h/b) contains 2^(n-1) (h/b)^n.
         heavy = np.zeros(len(g))
         heavy[0] = 1
-        heavy[lengths] = BOUND**lengths / 2.0 ** (lengths - 1)
+        heavy[lengths] = lattice.bound**lengths / 2.0 ** (lengths - 1)
         return jnp.zeros((2, 2, 1, 2, len(g)), g.dtype).at[0, 0, :, 0].set(g).at[1, 1, :, 1].set(heavy)
 
     def state(self, traced: GaugeState, key: Array | None = None, string: bool = False) -> Amplitude:

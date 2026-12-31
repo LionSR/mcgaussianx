@@ -1,8 +1,9 @@
-"""Links, plaquettes and closed lines of a rectangular lattice."""
+"""Links, plaquettes and closed lines of a rectangular lattice in two or more dimensions."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cached_property, reduce
+from itertools import combinations, product
 
 import jax.numpy as jnp
 import numpy as np
@@ -17,11 +18,13 @@ __all__ = ["GaugeLattice"]
 class GaugeLattice:
     """Rectangular lattice with an element of `group` on every link, `theta` of shape `(n_links, *group.link_shape)`.
 
+    The length of `shape` is the number of dimensions, two or more. Links are ordered by their axis, then by their first
+    site, and plaquettes by their plane in `planes`, then by their corner.
     Sites count along the last axis first, and the colors of one site are adjacent. The matrix of a link
     belongs to a hop from the second to the first site of its row in `links`.
     """
 
-    shape: tuple[int, int]
+    shape: tuple[int, ...]
     periodic: bool = True
     group: U1 | SU2 | SU3 = U1()
     staggered: bool = False
@@ -31,25 +34,46 @@ class GaugeLattice:
     """
 
     def __post_init__(self):
-        if self.staggered and self.periodic and self.shape[0] % 2:
-            raise ValueError("Staggered signs need an even size along the first axis.")
+        if len(self.shape) < 2:
+            raise ValueError("The lattice needs at least two dimensions.")
+        if self.staggered:
+            self._check_staggered()
+
+    def _check_staggered(self) -> None:
+        if self.periodic and any(n % 2 for n in self.shape[:-1]):
+            raise ValueError("Staggered signs need an even size along every axis but the last.")
+
+    @property
+    def dimension(self) -> int:
+        """Number of dimensions of space."""
+        return len(self.shape)
+
+    @property
+    def planes(self) -> list[tuple[int, int]]:
+        """Pairs of axes, the first smaller than the second."""
+        return list(combinations(range(self.dimension), 2))
+
+    @property
+    def bound(self) -> float:
+        """Bound on the norm of `hopping`, the number of neighbours of a site."""
+        return 2.0 * self.dimension
 
     @cached_property
     def _tables(self) -> tuple[np.ndarray, np.ndarray, list[list[int]]]:
         number, links = {}, []
-        for axis in (0, 1):
+        for axis in range(self.dimension):
             for x in np.ndindex(self.shape):
                 if self.periodic or x[axis] + 1 < self.shape[axis]:
                     number[(*x, axis)] = len(links)
                     links.append((self.site(x), self.site(self._next(x, axis))))
         plaquettes = [
-            [number[k] for k in ((*x, 0), (*self._next(x, 0), 1), (*self._next(x, 1), 0), (*x, 1))]
-            for x in np.ndindex(self.shape)
-            if self.periodic or (x[0] + 1 < self.shape[0] and x[1] + 1 < self.shape[1])
+            [number[k] for k in ((*x, a), (*self._next(x, a), b), (*self._next(x, b), a), (*x, b))]
+            for (a, b), x in product(self.planes, np.ndindex(self.shape))
+            if self.periodic or (x[a] + 1 < self.shape[a] and x[b] + 1 < self.shape[b])
         ]
         lines = [
-            [number[(*((step, 0) if axis == 0 else (0, step)), axis)] for step in range(self.shape[axis])]
-            for axis in ((0, 1) if self.periodic else ())
+            [number[(*(step * (a == axis) for a in range(self.dimension)), axis)] for step in range(self.shape[axis])]
+            for axis in (range(self.dimension) if self.periodic else ())
         ]
         return np.array(links), np.array(plaquettes, dtype=int).reshape(-1, 4), lines
 
@@ -58,12 +82,12 @@ class GaugeLattice:
 
     def site(self, x: tuple) -> int:
         """Number of the site at the coordinates `x`."""
-        return x[0] * self.shape[1] + x[1]
+        return int(np.ravel_multi_index(x, self.shape))
 
     @property
     def n_sites(self) -> int:
         """Number of sites."""
-        return self.shape[0] * self.shape[1]
+        return int(np.prod(self.shape))
 
     @property
     def n_links(self) -> int:
@@ -91,15 +115,16 @@ class GaugeLattice:
 
     def uniform(self, sign: int) -> Array:
         """Links 1 and -1 whose product is `sign` around every plaquette, and 1 along the lines through the origin."""
-        if sign < 0 and self.periodic and self.shape[0] % 2:
-            raise ValueError("The size along the first axis must be even for the product -1.")
+        if sign < 0:
+            self._check_staggered()
         return self.group.center(self._staggered_signs if sign < 0 else np.ones(self.n_links))
 
     @cached_property
     def _staggered_signs(self) -> np.ndarray:
-        """Signs of the links with the product -1 around every plaquette: those along axis 1 change from row to row."""
-        x, y = np.unravel_index(self.links.T, self.shape)
-        return np.where(y[0] != y[1], (-1.0) ** x[0], 1.0)
+        r"""Signs of the links with the product -1 around every plaquette: $(-1)^{x_0+\dots+x_{a-1}}$ along the axis $a$."""
+        x, y = np.moveaxis(np.array(np.unravel_index(self.links, self.shape)), 2, 0)
+        before = np.cumsum(x, axis=0) - x
+        return (-1.0) ** ((x != y) * before).sum(0)
 
     @property
     def signs_of_hops(self) -> np.ndarray:
@@ -129,11 +154,11 @@ class GaugeLattice:
         return np.roll(np.arange(self.n_sites).reshape(self.shape), -steps, axis).ravel()
 
     def strings(self, theta: Array, length: int) -> Array:
-        """Matrices of the products of `length` links along the two axes from every site, `(2, n_sites, colors, colors)`."""
+        """Matrices of the products of `length` links along every axis from every site, `(dimension, n_sites, colors, colors)`."""
         if not self.periodic:
             raise ValueError("The strings are defined on a periodic lattice.")
         G, strings = self.group, []
-        for axis, links in enumerate(theta.reshape(2, self.n_sites, *self.group.link_shape)):
+        for axis, links in enumerate(theta.reshape(self.dimension, self.n_sites, *self.group.link_shape)):
             strings.append(reduce(G.multiply, [links[self.shifted(axis, k)] for k in range(length)]))
         return G.matrix(jnp.stack(strings))
 
@@ -148,24 +173,24 @@ class GaugeLattice:
         return self.group.trace(self.loops(theta))
 
     def line_traces(self, theta: Array) -> Array:
-        """The same for the two closed lines through the origin; empty for open boundaries."""
+        """The same for the closed lines through the origin, one along every axis; empty for open boundaries."""
         lines = [self.group.trace(reduce(self.group.multiply, [theta[k] for k in line])) for line in self._tables[2]]
         return jnp.stack(lines) if lines else jnp.zeros(0, theta.dtype)
 
     def lines_through(self, theta: Array) -> Array:
-        """Traces of the closed lines along the two axes through every site, of shape `(2, n_sites)`."""
+        """Traces of the closed lines along every axis through every site, of shape `(dimension, n_sites)`."""
         if not self.periodic:
             raise ValueError("Closed straight lines need a periodic lattice.")
-        grid = theta.reshape(2, *self.shape, *self.group.link_shape)
+        grid = theta.reshape(self.dimension, *self.shape, *self.group.link_shape)
         lines = []
-        for axis in (0, 1):
+        for axis in range(self.dimension):
             trace = self.group.trace(reduce(self.group.multiply, jnp.moveaxis(grid[axis], axis, 0)))
             lines.append(jnp.broadcast_to(jnp.expand_dims(trace, axis), self.shape).ravel())
         return jnp.stack(lines)
 
     @cached_property
     def cuts(self) -> np.ndarray:
-        """Two sets of links, as rows of zeros and ones, that close around the torus.
+        """One set of links per axis, as rows of zeros and ones, that closes around the torus.
 
         A common element of the center of the group on all links of a cut, an angle for U(1), -1 for SU(2) and a
         cube root of 1 for SU(3), changes one of the `line_traces` and no plaquette.
@@ -173,8 +198,8 @@ class GaugeLattice:
         if not self.periodic:
             raise ValueError("Cuts need a periodic lattice.")
         x = np.stack(np.unravel_index(self.links[:, 0], self.shape))
-        axis = np.repeat((0, 1), self.n_sites)
-        return np.stack([(axis == a) & (x[a] == 0) for a in (0, 1)]).astype(float)
+        axis = np.repeat(np.arange(self.dimension), self.n_sites)
+        return np.stack([(axis == a) & (x[a] == 0) for a in range(self.dimension)]).astype(float)
 
     @cached_property
     def flux_quanta(self) -> np.ndarray:
@@ -183,8 +208,8 @@ class GaugeLattice:
         The row of the plaquette $p$ raises every flux by $2\pi/N$ and lowers that of $p$ by $2\pi$. The
         fluxes then change by little, but no sequence of small moves leads there (arXiv:2304.05916, App. D).
         """
-        if not self.periodic or self.group != U1():
-            raise ValueError("Flux quanta are angles on the links of a periodic U(1) lattice.")
+        if not self.periodic or self.group != U1() or self.dimension != 2:
+            raise ValueError("Flux quanta are angles on the links of a periodic U(1) lattice in two dimensions.")
         n = len(self.plaquettes)
         curl = np.zeros((n, self.n_links))
         np.add.at(curl, (np.arange(n)[:, None], self.plaquettes), [1.0, 1.0, -1.0, -1.0])
@@ -197,7 +222,7 @@ class GaugeLattice:
 
     @cached_property
     def _neighbours(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """For every site, up to four links: the site at the other end, the link, and whether it is
+        """For every site, up to two links per axis: the site at the other end, the link, and whether it is
         traversed forwards (1) or backwards (-1).
         """
         table = [[] for _ in range(self.n_sites)]

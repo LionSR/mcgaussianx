@@ -114,7 +114,7 @@ state = GaugeBackflow(matter).state(state)                            # starts e
 
 ## U(1), SU(2) and SU(3) gauge fields with fermions
 
-`mcgaussianx.gauge` has lattice gauge theory in two dimensions with staggered fermions of any number of species. The links are not truncated, and there is no sign problem at any filling.
+`mcgaussianx.gauge` has lattice gauge theory in two or more dimensions with staggered fermions of any number of species. The links are not truncated, and there is no sign problem at any filling.
 
 ```python
 import optax
@@ -137,7 +137,7 @@ state, chains, history = mc.minimize(state, (H,), sampler, chains, optax.sgd(0.0
                                      natural=True, shift=1e-2)
 ```
 
-For SU(2) with two colors, use `GaugeLattice((4, 4), group=SU2())`. The links are then unit quaternions, and the sampler has one block of `mc.sphere(1.0)` and one of `mc.reflect(lattice.cuts)`, which changes the sign of closed lines around the torus.
+The length of the shape is the number of dimensions: `GaugeLattice((4, 4, 4))` is a cubic lattice, and all states and operators work on it. For SU(2) with two colors, use `GaugeLattice((4, 4), group=SU2())`. The links are then unit quaternions, and the sampler has one block of `mc.sphere(1.0)` and one of `mc.reflect(lattice.cuts)`, which changes the sign of closed lines around the torus.
 
 The weight of the links does not contain the fermions, so sweeps are cheap: move one link at a time and repeat often. Moves of all links at once lag behind the optimization, and the energy then diverges. `chunk` in `mc.minimize` bounds the memory on larger lattices.
 

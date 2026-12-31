@@ -14,7 +14,8 @@ __all__ = ["link_moves", "rotate", "twist"]
 def link_moves(lattice: GaugeLattice) -> list[Move]:
     """A local move of one link and, on a periodic lattice, one that multiplies closed lines by elements of the center.
 
-    A U(1) theory also needs jumps between sectors of the total flux, `mcgaussianx.shift(lattice.flux_quanta, ...)`.
+    A U(1) theory also needs jumps between sectors of the total flux, `mcgaussianx.shift(lattice.flux_quanta, ...)`,
+    which exist here only in two dimensions.
     """
     period = 2 * np.pi
     local, center = {
