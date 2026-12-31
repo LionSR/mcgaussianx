@@ -55,8 +55,9 @@ def test_mean_over_occupations_is_wicks_theorem(group):
         (SU2(), ((1, 2),), False, {"moving": (1,)}),
         (SU2(), ((1, 2),), False, {"starts": ((1, 2), (0, 3))}),
         (SU2(), ((1, 2),), False, {"charges": (0, 1)}),
+        (SU2(), ((1, 2),), False, {"hops": 2}),
     ],
-    ids=["U1", "U1 canted", "SU2", "SU2 moving", "SU2 starts", "SU2 charges"],
+    ids=["U1", "U1 canted", "SU2", "SU2 moving", "SU2 starts", "SU2 charges", "SU2 hops"],
 )
 def test_backflow_starts_at_the_traced_state_and_keeps_the_gauge_symmetry(group, occupied, canted, options):
     """Norm and energy at fixed links, summed over all occupations. A gauge transformation mixes the colors.
@@ -86,7 +87,7 @@ def test_backflow_starts_at_the_traced_state_and_keeps_the_gauge_symmetry(group,
 
     norm, energy = norm_and_energy(state, theta)
     log_weight = jnp.log(norm)
-    if not options:
+    if not options or "hops" in options:
         np.testing.assert_allclose(log_weight, traced.log_probability(theta), atol=1e-12)
         np.testing.assert_allclose(energy, H.local(traced, theta), rtol=1e-10)
 
@@ -134,6 +135,37 @@ def test_moving_fermions_are_a_superposition_of_determinants(group, sites, optio
     expected = sum(phi * jnp.sqrt(norm) * term for phi, term, norm in zip(amplitudes, terms, norms, strict=True))
     expected /= jnp.sqrt(sum(norms) / len(norms))
     np.testing.assert_allclose(psi(sites, amplitudes, **options)[0], expected, atol=1e-10 * abs(expected).max())
+
+
+def test_hops_of_whole_sites_are_a_sum_of_determinants():
+    """With one hop at most, and for both full sites moved."""
+    lattice = GaugeLattice((2, 2), group=SU3(), staggered=True)
+    links = lattice.random(jax.random.key(3))
+    n = jnp.asarray(np.repeat([1, 0, 0, 1], 3))  # Sites 0 and 3 are full.
+    amplitude = 0.4 - 0.7j
+
+    def psi(sites, hops=0):
+        """The wavefunction times the norm of its determinant, with the columns in the order of `sites`."""
+        traced = GaugeMatter(lattice, (sites,), degree=2).state(hopping=0.7, flux=0.4)
+        backflow = GaugeBackflow(traced.matter, width=4, hops=hops)
+        params = backflow.state(traced).params
+        if hops:
+            params["hops"] = params["hops"].at[:, 3, 0].set(jnp.array([amplitude.real, amplitude.imag]))
+        (F,) = traced.matter.frames(traced.params, links)
+        value = backflow.log_psi(params, {"link": links, "fermion": n})
+        return jnp.exp(value) * jnp.sqrt(jnp.linalg.det(F.conj().T @ F).real)
+
+    signs = {}
+    for (i, j), sign in zip(lattice.links.tolist(), lattice.signs_of_hops, strict=True):
+        signs.setdefault(frozenset((i, j)), []).append(sign)
+    weight = lambda x, y: amplitude * sum(signs[frozenset((x, y))])
+    # An exchange of two sites with three colors each changes the sign.
+    expected = psi((1, 2))
+    expected += weight(0, 1) * psi((0, 2)) - weight(3, 1) * psi((2, 3))
+    expected += weight(3, 2) * psi((1, 3)) - weight(0, 2) * psi((0, 1))
+    np.testing.assert_allclose(psi((1, 2), hops=1), expected, rtol=1e-10)
+    expected += (weight(0, 1) * weight(3, 2) - weight(3, 1) * weight(0, 2)) * psi((0, 3))
+    np.testing.assert_allclose(psi((1, 2), hops=2), expected, rtol=1e-10)
 
 
 def test_moving_fermions_at_a_zero_of_the_wavefunction():

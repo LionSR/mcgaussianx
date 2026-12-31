@@ -30,6 +30,20 @@ the size of the exchanged columns. With `starts` the sets of all full sites are 
 set moved by one site: with staggered fermions of small mass, filled even sites and filled odd sites are two vacua of
 nearly the same energy, and a small lattice tunnels between them.
 
+Where all fermions of a site have moved together to a neighbor, one determinant is much too small for SU(3), since each
+of them moves independently. With `hops` the state is
+
+$$
+\det[W]_n\to\sum_{|S|\le h}\prod_{l\in S}\eta_l\varphi_l(U,N)\,\det\big[W\ \text{with the columns of }y_l\text{ replaced by those of }x_l\big]_n,
+$$
+
+where $S$ runs over the sets of at most $h$ links $l$ from a full site $y_l$ to an empty site $x_l$ of the start, no two of
+them with a common site. The sign $\eta_l$ is the staggered sign of the link to the power of the number of colors, and
+$\varphi_l$ is `params["hops"]` at $(N_{x_l},N_{y_l})$ plus an output of the network. All terms follow from one
+factorization of $W$ and one small determinant each. The sum is linear in the determinants, as Gauss's law requires: a
+product of ratios of determinants over the links would not be. The number of places with a large correction grows with the
+volume $V$, so on large lattices $h$ has to grow too, at a cost of $V^h$.
+
 With `charges` there are static charges in the fundamental representation at given sites. A static charge is a fermion
 that cannot leave its site, so it is one more row of the determinant,
 
@@ -182,6 +196,9 @@ class GaugeBackflow:
     `starts` gives the sets of all full sites directly, instead of `moving`. The sites that are in every set are fixed,
     and the amplitudes of the sets are again in `params["moving"]`.
 
+    `hops` is the largest number $h$ of hops of whole sites in one term, 0, 1 or 2. `params["hops"]` are the amplitudes of
+    a link for every $(N_x,N_y)$, zero at the start, and the network adds to them.
+
     `charges` are the sites of static charges of SU(2), an even number, and consecutive entries form a pair. The
     configuration then has the field `charge`, occupations of two colors per charge, one of them full.
     """
@@ -194,6 +211,7 @@ class GaugeBackflow:
     on: str = "fermion"
     moving: tuple[int, ...] = ()
     starts: tuple[tuple[int, ...], ...] = ()
+    hops: int = 0
     charges: tuple[int, ...] = ()
     determinants: int = 4
     """Number of determinants with `charges`."""
@@ -215,6 +233,12 @@ class GaugeBackflow:
             )
         if self._superposed and self.matter.lattice.group.colors == 1:
             raise ValueError("`moving` and `starts` need SU(N): for U(1) the full sites fix the static charges.")
+        if self.hops not in (0, 1, 2):
+            raise ValueError("`hops` is 0, 1 or 2.")
+        if self.hops and (
+            self._superposed or self.charges or len(self.matter.occupied) != 1 or self.matter.lattice.group.colors == 1
+        ):
+            raise ValueError("`hops` needs SU(N), a single species, and no `moving`, `starts` or `charges`.")
         if self.charges and (
             self._superposed
             or len(self.matter.occupied) != 1
@@ -277,8 +301,11 @@ class GaugeBackflow:
 
     @property
     def _outputs(self) -> int:
-        """Per site and kind of row: corrections of all coefficients and of the hops along two axes, real and imaginary."""
-        return 2 * self._rows * (self.matter.degree + 1 + 2)
+        """Per site and kind of row: corrections of all coefficients and of the hops along two axes, real and imaginary.
+
+        With `hops` two more, for the amplitudes of the links.
+        """
+        return 2 * self._rows * (self.matter.degree + 1 + 2 + 2 * bool(self.hops))
 
     def init(self, key: Array) -> dict:
         """Random hidden layers and zero output, so that the corrections start at zero."""
@@ -293,8 +320,12 @@ class GaugeBackflow:
         ]
         return {"hidden": hidden, "out": jnp.zeros((self._outputs, sizes[-1], self.kernel, self.kernel))}
 
-    def corrections(self, params: dict, links: Array, n: Array) -> tuple[Array, Array]:
-        r"""$\delta_m(x)$ of shape `(rows, degree + 1, sites)` and $a_l$ of shape `(rows, links)`, see `_rows`."""
+    def corrections(self, params: dict, links: Array, n: Array) -> tuple[Array, Array, Array]:
+        r"""$\delta_m(x)$ of shape `(rows, degree + 1, sites)` and $a_l$ of shape `(rows, links)`, see `_rows`.
+
+        The last result is added to the amplitudes `params["hops"]` of the links. Its shape is `(rows, links)` with `hops`
+        and `(rows, 0)` without.
+        """
         lattice, species = self.matter.lattice, len(self.matter.occupied)
         number = n.reshape(species, lattice.n_sites, -1).sum(-1) * 2 / lattice.group.colors - 1
         traces = jnp.concatenate((lattice.plaquette_traces(links)[None], lattice.lines_through(links)))
@@ -307,14 +338,16 @@ class GaugeBackflow:
             image = image + new if depth else new
         real, imag = convolve(params["out"], image).reshape(2, self._rows, -1, lattice.n_sites)
         out = real + 1j * imag
-        return out[:, :-2], out[:, -2:].reshape(self._rows, -1)
+        orders = self.matter.degree + 1
+        delta, amplitudes, site_hops = jnp.split(out, [orders, orders + 2], axis=1)
+        return delta, amplitudes.reshape(self._rows, -1), site_hops.reshape(self._rows, -1)
 
     def log_psi(self, params: dict, c: dict) -> Array:
         """Logarithm of the amplitude of links and occupations."""
         matter, lattice = self.matter, self.matter.lattice
         theta, n = c[self.links], c[self.on]
         links = matter.backflow(params["target"]["links"], lattice, theta)
-        delta, amplitudes = self.corrections(params["network"], theta, n)
+        delta, amplitudes, site_hops = self.corrections(params["network"], theta, n)
 
         def row(s, coefficients, starts, signs=1):
             """Orbitals of one species that start at each of `starts`. `signs` multiply the hops along all links."""
@@ -330,6 +363,8 @@ class GaugeBackflow:
             return value + self._log_moving(params, links, n, row)
         if self.charges:
             return value + self._log_charged(params, links, c, row)
+        if self.hops:
+            return value + self._log_hops(params, theta, n, site_hops[0], row)
         first = 0
         size = lattice.n_sites * lattice.group.colors
         frames = matter.frames(params["target"], theta)
@@ -340,6 +375,38 @@ class GaugeBackflow:
             value -= log_det(F.conj().T @ F) / 2
             first += species
         return value
+
+    def _log_hops(self, params: dict, theta: Array, n: Array, site_hops: Array, row: Callable) -> Array:
+        """The sum over sets of hops of whole sites, divided by the norm of the determinant without them."""
+        lattice, colors = self.matter.lattice, self.matter.lattice.group.colors
+        full = list(self.matter.occupied[0])
+        empty = [x for x in range(lattice.n_sites) if x not in full]
+        # On two sites in one direction two links join the same sites.
+        directed = [(k, *ends) for k, link in enumerate(lattice.links.tolist()) for ends in (link, link[::-1])]
+        link, x, y = np.array([(k, x, y) for k, x, y in directed if x in empty and y in full]).T
+
+        number = n.reshape(lattice.n_sites, colors).sum(-1)
+        table = params["hops"][0] + 1j * params["hops"][1]
+        weights = lattice.signs_of_hops[link] ** colors * (table[number[x], number[y]] + site_hops[link])
+
+        size = colors * len(full)
+        start = np.eye(lattice.n_sites * colors)[:, color_columns(full + empty, colors)]
+        W = row(0, params["target"]["g"][:1], [start])[bits_to_indices(n, size)]
+        # Close to a zero of the determinant large terms cancel, see `_log_moving`.
+        W = W.astype(jnp.result_type(W, jnp.complex128))
+        solved, phase, log = solve_and_det(W[:, :size], W[:, size:])
+        # For every directed link, the place of y among the full sites and that of x among the empty sites.
+        of_y, of_x = np.array([full.index(k) for k in y]), np.array([empty.index(k) for k in x])
+        total = 1
+        for order in range(1, self.hops + 1):
+            sets = np.array(list(combinations(range(len(link)), order)))
+            sets = sets[[len(set(x[s])) == len(set(y[s])) == order for s in sets]]
+            if not len(sets):  # a single full or empty site
+                break
+            i, j = (color_columns(places[sets], colors) for places in (of_y, of_x))
+            total += jnp.sum(jnp.prod(weights[sets], axis=1) * _small_det(solved[i[:, :, None], j[:, None, :]]))
+        F = self.matter.frames(params["target"], theta)[0]
+        return log + jnp.log(phase * total) - log_det(F.conj().T @ F) / 2
 
     def _log_moving(self, params: dict, links: Array, n: Array, row: Callable) -> Array:
         r"""The superposition of determinants, divided by the root of the mean of $\det F_A^\dagger F_A$.
@@ -444,6 +511,9 @@ class GaugeBackflow:
             # Random phases, since a symmetric start would stay in its symmetry sector.
             phase = 2 * jnp.pi * jax.random.uniform(jax.random.fold_in(key, 100), self._superpositions)
             params["moving"] = jnp.array([jnp.cos(phase), jnp.sin(phase)])
+        if self.hops:
+            colors = self.matter.lattice.group.colors
+            params["hops"] = jnp.zeros((2, colors + 1, colors + 1))
         if self.charges:
             # Near the polynomial of the vacuum. Equal rows for a charge and a fermion on its site would exclude each other.
             g = traced.params["g"][0]

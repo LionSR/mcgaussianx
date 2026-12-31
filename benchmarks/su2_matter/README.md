@@ -379,6 +379,30 @@ The runs with a baryon have `--moving`. `--starts shifted` adds the determinants
 
 At $g^2=2$ and $m=0.1$ the 8×8 run, with only 150 steps on that lattice, is less converged than the others. An error of the wavefunction that is the same per site on every lattice would not be visible here.
 
+**Hops of whole sites correct one determinant, on larger lattices too.** `--hops 1` adds to the determinant those in which all fermions of one full site of the start have hopped to an empty neighbor, and `--hops 2` also those with two such hops. The amplitude of a hop depends on the occupations of its two sites, and the network adds to it. Energies per site at $m=0.1$ without baryons. Two seeds on 4×4, one on the others:
+
+| lattice | $g^2$ | one determinant | `--hops 1` | `--hops 2` | `--starts pairs` |
+|---|---|---|---|---|---|
+| 4×4 | 2 | 1.1175(1), 1.1177(1) | 1.11550(4), 1.11544(4) | 1.11539(4), 1.11541(4) | 1.1154(1) |
+| 6×6 | 2 | 1.1174(1) | 1.11557(4) | 1.11549(3) | |
+| 8×8, `--smaller 4` | 2 | 1.1180(1) | 1.11576(3) | | |
+| 4×4 | 4 | 0.3881(1), 0.3884(1) | 0.38741(3), 0.38748(4) | 0.38743(4), 0.38744(5) | 0.3875(1) |
+| 6×6 | 4 | 0.3881(1) | 0.38759(3) | 0.38740(2) | |
+| 8×8, `--smaller 4` | 4 | 0.3881(1) | 0.38785(4) | | |
+
+The variance of the energy per site at $g^2=2$ and 4, means of the seeds:
+
+| lattice | one determinant | `--hops 1` | `--hops 2` |
+|---|---|---|---|
+| 4×4 | 0.011, 0.007 | 0.0013, 0.0009 | 0.0011, 0.0012 |
+| 6×6 | 0.010, 0.006 | 0.0022, 0.0016 | 0.0011, 0.0007 |
+| 8×8, `--smaller 4` | 0.017, 0.007 | 0.0032, 0.0031 | |
+
+- **The energy of `pairs` is reached with far fewer amplitudes, at a cost that is a polynomial in the volume.** On 4×4 all of the gain of `pairs` comes from exchanges between neighbors: with only these 32 exchanges the energies were 1.1154 and 0.3875, and with only the 32 others 1.1177 and 0.3883, one seed each. All 32 amplitudes had nearly the same modulus. That option and its runs are not part of the package.
+- **With `--hops 1` the variance per site grows with the lattice.** This is expected, although part of it on 8×8 may come from the short minimization. The state has at most one corrected place, while the number of places that need it grows with the volume. With `--hops 2` the variance per site does not grow from 4×4 to 6×6. Lattices much larger than 8×8 will need more hops, at a cost that grows as $V^h$.
+- **The 8×8 runs are not converged.** They have 150 steps on that lattice, and the energy still fell in the last stage. `--hops 2` was not run on 8×8.
+- **A product of independent corrections is not allowed.** It would correct distant places independently, but it is not linear in the determinants, so it violates Gauss's law. The test of the gauge symmetry in `tests/test_joint.py` fails for it.
+
 **Energy of one added baryon**, $E_1-E_0$ for the whole lattice at $m=0.1$, with statistical errors, and with the means of the seeds on 4×4:
 
 | lattice | $g^2=2$ | $g^2=4$ |
@@ -416,6 +440,7 @@ python su2_matter.py run --colors 3 --baryons 1 --g2 4 --L 4 --maps --backflow -
 python su2_matter.py run --colors 3 --baryons 2 --moving --g2 4 --L 4 --maps --backflow --single --chunk 32 --draws 64    # 85 minutes
 python su2_matter.py run --colors 3 --g2 4 --mass 0.1 --L 6 --maps --backflow --single --momentum 0.9 --shift 0.01 --chunk 32 --draws 64    # 2.3 hours
 python su2_matter.py run --colors 3 --g2 4 --mass 0.1 --L 8 --smaller 4 --maps --backflow --single --momentum 0.9 --shift 0.01 --chunk 16 --draws 16    # 3 hours
+python su2_matter.py run --colors 3 --hops 2 --g2 4 --mass 0.1 --L 4 --maps --backflow --single --momentum 0.9 --shift 0.01 --chunk 8 --draws 64    # 1 hour
 python su2_matter.py run --colors 3 --starts pairs --g2 4 --mass 0.1 --L 2 --maps --backflow --single --draws 64    # 8 minutes
 python sectors.py --g2 4    # 10 minutes
 python su2_matter.py run --g2 4 --mass 2 --L 4 --charges 0 9 --string --maps --backflow --single --chunk 32 --draws 64    # 55 minutes
