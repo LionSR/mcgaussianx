@@ -161,8 +161,9 @@ def sample_fermions(args, lattice, H, traced, links, start=None, checkpoint=None
     """
     joint = sampled_state(args, lattice, traced)
     if start is not None:
-        # The jumps of an added baryon differ in number, and start again at zero.
-        joint = copy.replace(joint, params=start | {k: v for k, v in joint.params.items() if k == "jumps"})
+        # On a larger lattice the jumps of an added baryon are more, and start again at zero.
+        new = {k: v for k, v in joint.params.items() if k == "jumps" and v.shape != start[k].shape}
+        joint = copy.replace(joint, params=start | new)
     colors = lattice.group.colors
     terms, modes = H.sampled(), colors * lattice.n_sites
     hops = mc.Block(mc.exchange(lattice.exchanges()), "fermion", repeat=2 * modes)
@@ -370,7 +371,9 @@ def run(args) -> None:
         else:
             first, _, chains, *_ = trace_fermions(small, little, h, first)
             first = sample_fermions(small, little, h, first, chains.x, checkpoint=checkpoint(small))[0]
-        grown = first.params | {"control": state.matter.enlarged(first.params["control"], matter)}
+        grown = first.params
+        if args.smaller < args.L:
+            grown = grown | {"control": state.matter.enlarged(grown["control"], matter)}
         print(f"smaller lattice {time.perf_counter() - clock:.0f} s", flush=True)
     state, sampler, chains, history, mixed = trace_fermions(args, lattice, H, state)
 
@@ -603,7 +606,11 @@ if __name__ == "__main__":
     r.add_argument("--string", action="store_true", help="with --charges, start from an unbroken string")
     r.add_argument("--determinants", type=int, default=4, help="with --charges, the number of determinants")
     r.add_argument("--smaller", type=int, default=0, help="with --backflow, optimize first on a lattice of this size")
-    r.add_argument("--start", type=Path, help="with --smaller, the .eqx file of its optimized state")
+    r.add_argument(
+        "--start",
+        type=Path,
+        help="with --smaller, the .eqx file of its optimized state; the same size as --L continues a minimization",
+    )
     r.add_argument("--large-steps", type=int, default=150, help="with --smaller, steps on the lattice of size L")
     r.add_argument("--single", action="store_true", help="minimize the backflow in single precision")
     r.add_argument("--width", type=int, default=16, help="channels of the network of the backflow")
