@@ -219,16 +219,14 @@ def sample_fermions(args, lattice, H, traced, links, start=None):
 
 def problem(args):
     """The lattice, the Hamiltonian and the first state."""
-    lattice = GaugeLattice(
-        (args.L,) * getattr(args, "dimension", 2), group={2: SU2, 3: SU3}[args.colors](), staggered=True
-    )
+    lattice = GaugeLattice((args.L,) * args.dimension, group={2: SU2, 3: SU3}[args.colors](), staggered=True)
     magnetic = getattr(args, "lam", 4 / args.g2)  # `phase_diagram.py` sets it independently
     odd = np.flatnonzero(lattice.signs < 0)
     # Every baryon fills another site, and these are as far apart as possible.
     even = np.flatnonzero(lattice.signs > 0)
     added = [even[k * len(even) // max(args.baryons, 1)] for k in range(args.baryons)]
     occupied = tuple(sorted(int(x) for x in (*odd, *added)))
-    species = () if getattr(args, "pure", False) else (occupied,)
+    species = () if args.pure else (occupied,)
     couplings = (jnp.asarray(v) for v in (args.g2, magnetic, args.t / 2, args.mass))
     H = KogutSusskind(lattice, *couplings, jnp.zeros(len(species)))
     if args.fermion_electric != 1:
@@ -587,7 +585,7 @@ if __name__ == "__main__":
         parser.error("--hops needs --backflow, and does not work with --starts or --charges")
     if args.call is run and not (args.steps >= 4 or (args.steps == 0 and args.backflow)):
         parser.error("--steps is at least 4, or 0 with --backflow")
-    if args.call is run and args.pure and (args.backflow or args.baryons):
-        parser.error("--pure does not work with --backflow or --baryons")
+    if args.call is run and args.pure and (args.backflow or args.baryons or args.fermion_electric != 1):
+        parser.error("--pure does not work with --backflow, --baryons or --fermion-electric")
     with jax.enable_x64():
         args.call(args)
