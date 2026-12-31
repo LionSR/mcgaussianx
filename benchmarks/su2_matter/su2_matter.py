@@ -156,7 +156,7 @@ def sample_fermions(args, lattice, H, traced, links, start=None, checkpoint=None
     """Let the orbitals of the optimized state depend on the occupations, and minimize again with both sampled.
 
     `start` are parameters from a smaller lattice. Then fewer steps with fewer samples are enough.
-    With a file `checkpoint`, a job that was stopped continues after the last finished stage.
+    With a file `checkpoint`, a job that was stopped continues where it was, and the values of all steps are saved.
     Returns the state, the sampler, configurations to start from, the energies per site and the observables.
     """
     joint = sampled_state(args, lattice, traced)
@@ -182,9 +182,13 @@ def sample_fermions(args, lattice, H, traced, links, start=None, checkpoint=None
         solved = comb(lattice.n_sites // 2, args.baryons) if args.moving else 1
         joint, chains = lowest_superposition(args, joint, terms, sampler, chains.x, jax.random.fold_in(key, 0), solved)
     steps = (args.backflow_steps if start is None else args.large_steps) // 3
-    block = args.refresh or max(steps, 1)
+    block = args.refresh or 10
     sgd = cache(optax.sgd)  # `mc.minimize` compiles again for a new optimizer
     stages = ((0.02, 1e-2), (0.02, 1e-3), (0.005, 1e-3))
+    columns = ["energy", "variance", *(f"acceptance_{k}" for k in range(len(sampler.blocks))), "seconds"]
+
+    def optimizer(stage):
+        return sgd(min(stages[stage][0], 0.8 * float(H.longest_step)), momentum=args.momentum or None)
 
     def without_keys(chains, key):
         """The random keys as numbers, since a file cannot hold them otherwise."""
@@ -192,51 +196,57 @@ def sample_fermions(args, lattice, H, traced, links, start=None, checkpoint=None
         return {"chains": chains._replace(key=keys[1]), "keys": keys}
 
     def advance(saved):
-        """One stage of the minimization."""
+        """The next `block` steps, or fewer at the end of a stage."""
+        clock = time.perf_counter()
         state = copy.replace(joint, params=saved["params"])
         key, chain_key = jax.random.wrap_key_data(saved["keys"])
         chains = saved["chains"]._replace(key=chain_key)
-        step, shift = stages[saved["stage"]]
-        shift = max(shift, args.shift)
-        rate, values = sgd(min(step, 0.8 * float(H.longest_step)), momentum=args.momentum or None), []
-        for done in range(0, max(steps, 1), block):
-            if args.refresh:
-                # Chains that only continue cannot see a second maximum of |psi|^2 at high energy, which then grows.
-                key, k = jax.random.split(key)
-                new = lattice.random(k, (len(links),))
-                x = chains.x | {"link": chains.x["link"].at[::8].set(new[::8])}
-                chains = sampler.warmup(state, chains._replace(x=x), args.warmup // 4)
-            state, chains, h = mc.minimize(
-                state,
-                terms,
-                sampler,
-                chains,
-                rate,
-                steps=min(block, steps - done),
-                draws=2 if start is None else 1,
-                natural=True,
-                shift=shift,
-                chunk=args.chunk,
-                single=args.single,
-            )
-            values.append(np.asarray(h.value) / lattice.n_sites)
+        stage, done = divmod(saved["done"], steps)
+        if args.refresh:
+            # Chains that only continue cannot see a second maximum of |psi|^2 at high energy, which then grows.
+            key, k = jax.random.split(key)
+            new = lattice.random(k, (len(links),))
+            x = chains.x | {"link": chains.x["link"].at[::8].set(new[::8])}
+            chains = sampler.warmup(state, chains._replace(x=x), args.warmup // 4)
+        count = min(block, steps - done)
+        state, chains, h, memory = mc.minimize(
+            state,
+            terms,
+            sampler,
+            chains,
+            optimizer(stage),
+            steps=count,
+            draws=2 if start is None else 1,
+            natural=True,
+            shift=max(stages[stage][1], args.shift),
+            chunk=args.chunk,
+            single=args.single,
+            memory=saved["memory"] if done else optimizer(stage).init(state),
+            keep_memory=True,
+        )
+        energy = np.asarray(h.value) / lattice.n_sites
+        seconds = (time.perf_counter() - clock) / count
         history = saved["history"].copy()
-        history[saved["stage"]] = np.concatenate(values)
-        print(f"backflow {history[saved['stage'], -10:].mean():.5f}", flush=True)
-        stage = saved["stage"] + 1
-        return {"stage": stage, "params": state.params, **without_keys(chains, key), "history": history}
+        rows = history[saved["done"] : saved["done"] + count]
+        rows[:] = np.stack([energy, h.variance, *h.acceptance, np.full(count, seconds)], axis=1)
+        done = saved["done"] + count
+        print(f"backflow {energy.mean():.5f} after {done} steps, {seconds:.1f} s per step", flush=True)
+        arrays = without_keys(chains, key)
+        return {"done": done, "params": state.params, "memory": memory, "history": history, **arrays}
 
-    saved = {"stage": 0, "params": joint.params, **without_keys(chains, key), "history": np.zeros((len(stages), steps))}
+    saved = {"done": 0, "params": joint.params, "memory": optimizer(0).init(joint), **without_keys(chains, key)}
+    saved["history"] = np.zeros((len(stages) * steps, len(columns)))
 
     def finished(saved):
-        return saved["stage"] == len(stages)
+        return saved["done"] == len(stages) * steps
 
     if checkpoint is None:
         while not finished(saved):
             saved = advance(saved)
     else:
         saved = ex.Run(checkpoint.parent).checkpointed(saved, advance, finished, checkpoint.name)
-    joint, history = copy.replace(joint, params=saved["params"]), list(saved["history"])
+        ex.write_rows(checkpoint.with_suffix(".history.csv"), saved["history"], columns)
+    joint, history = copy.replace(joint, params=saved["params"]), saved["history"][:, 0].reshape(len(stages), steps)
 
     def observe(state, c):
         total = sum(term.local(state, c) for term in terms)
