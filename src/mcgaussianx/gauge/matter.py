@@ -84,7 +84,8 @@ def orbitals_from_sites(
         for n in range(1, len(coefficients)):
             new = hop(now, (first + n - 1) % 2) / BOUND
             before, now = now, new if n == 1 else 2 * new - before
-            sums[n % 2] += term(n, now, (first + n) % 2)
+            # The barrier keeps XLA from computing the sum again in every entry of the matrices that follow.
+            sums[n % 2] = jax.lax.optimization_barrier(sums[n % 2] + term(n, now, (first + n) % 2))
         # Even degrees stay on the sublattice of the start. The rows of sublattice 0 come first.
         parts.append(jnp.concatenate(sums if first == 0 else sums[::-1]))
         order.append(picked)
@@ -93,10 +94,21 @@ def orbitals_from_sites(
     return both[np.argsort(rows.ravel())[:, None], np.argsort(np.concatenate(order))]
 
 
+@jax.custom_jvp
+def _with_derivatives_of(value: Array, expansion: Array) -> Array:
+    """`value`, with the derivatives of `expansion`. Without derivatives, the expansion is not computed at all."""
+    return value
+
+
+@_with_derivatives_of.defjvp
+def _derivatives_of_expansion(primals, tangents):
+    return _with_derivatives_of(*primals), tangents[1]
+
+
 def solve_and_det(matrix: Array, right: Array) -> tuple[Array, Array, Array]:
     r"""$M^{-1}R$, the phase of $\det M$ and $\ln|\det M|$ from one factorization, with first and second derivatives only.
 
-    With $M=M_0+E$ and $Y=M_0^{-1}E$, these are $(1-Y+Y^2)M_0^{-1}R$ and the two parts of
+    With $M=M_0+E$ and $Y=M_0^{-1}E$, the derivatives are those of $(1-Y+Y^2)M_0^{-1}R$ and of the two parts of
     $\ln\det M_0+\mathrm{tr}Y-\frac12\mathrm{tr}Y^2$, at $M_0=M$. Third derivatives are wrong. The second derivatives
     need products of matrices, and no solution of linear equations per direction. For a singular $M$ the phase is zero and
     the others are finite and have no meaning.
@@ -107,15 +119,18 @@ def solve_and_det(matrix: Array, right: Array) -> tuple[Array, Array, Array]:
     factors = jnp.where(singular, jnp.eye(len(fixed), dtype=fixed.dtype), factors)
     diagonal = jnp.diagonal(factors)
     swaps = jnp.sum(pivots != jnp.arange(len(pivots)))
+    # The value alone needs neither the inverse nor the products with it.
+    direct = jax.scipy.linalg.lu_solve((factors, pivots), jax.lax.stop_gradient(right))
     inverse = jax.scipy.linalg.lu_solve((factors, pivots), jnp.eye(len(fixed), dtype=fixed.dtype))
     Y = inverse @ (matrix - fixed)
     solved = inverse @ right
     change = Y @ solved
-    log = jnp.trace(Y) - jnp.sum(Y * Y.T) / 2
+    log = _with_derivatives_of(jnp.zeros((), Y.dtype), jnp.trace(Y) - jnp.sum(Y * Y.T) / 2)
     phase = jnp.prod(diagonal / jnp.abs(diagonal)) * jnp.where(singular, 0, 1 - 2 * (swaps % 2))
     if jnp.iscomplexobj(matrix):
         phase = phase * jnp.exp(1j * log.imag)
-    return solved - change + Y @ change, phase, jnp.sum(jnp.log(jnp.abs(diagonal))) + log.real
+    solved = _with_derivatives_of(direct, solved - change + Y @ change)
+    return solved, phase, jnp.sum(jnp.log(jnp.abs(diagonal))) + log.real
 
 
 def log_det(gram: Array) -> Array:
