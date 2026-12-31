@@ -415,3 +415,17 @@ def test_orbitals_and_determinant_with_fewer_operations():
     for _ in range(3):
         np.testing.assert_allclose(new(0.3), exact(0.3), rtol=1e-10)
         new, exact = jax.grad(new), jax.grad(exact)
+
+
+def test_wilson_loops():
+    """Loops 1x1 are the plaquettes, all loops are gauge invariant, and links in the center have known loops."""
+    lattice = GaugeLattice((4, 4, 2), group=SU2())
+    theta = lattice.random(jax.random.key(0))
+    np.testing.assert_allclose(lattice.wilson_loops(theta, 1, 1).ravel(), lattice.plaquette_traces(theta), atol=1e-12)
+    g = SU2().random(jax.random.key(1), (lattice.n_sites,))
+    x, y = lattice.links.T
+    turned = SU2().multiply(SU2().multiply(g[x], theta), SU2().inverse(g[y]))
+    np.testing.assert_allclose(lattice.wilson_loops(turned, 1, 2), lattice.wilson_loops(theta, 1, 2), atol=1e-12)
+    flux = lattice.uniform(-1)
+    np.testing.assert_allclose(lattice.wilson_loops(flux, 1, 1), -1, atol=1e-12)
+    np.testing.assert_allclose(lattice.wilson_loops(flux, 1, 2), 1, atol=1e-12)

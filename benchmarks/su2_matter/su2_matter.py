@@ -385,13 +385,14 @@ def run(args) -> None:
         chains = sampler.warmup(state, chains, 2 * args.warmup)
         chunk = args.chunk
     else:
-        chunk = None
+        chunk = args.chunk if args.pure else None
 
         def observe(state, links):
             terms = {k: jnp.sum(v) for k, v in H.densities(state, links).items() if k != "chemical"}
             total = sum(terms.values())
             gauge = state if args.pure else state.control
             slope = jax.grad(lambda s: gauge.log_psi(gauge.params, lattice.group.displace(links, s)))
+            loops = ((1, 2), (2, 1), (2, 2)) if args.pure else ()
             electric = args.g2 / 2 * jnp.sum(slope(jnp.zeros((lattice.n_links, lattice.group.dimension))) ** 2)
             return {
                 **{k: v.real / lattice.n_sites for k, v in terms.items()},
@@ -399,6 +400,7 @@ def run(args) -> None:
                 "imaginary": total.imag / lattice.n_sites,
                 "electric_of_links": electric / lattice.n_sites,
                 "cos": jnp.mean(lattice.plaquette_traces(links).real),
+                **{f"loop_{a}{b}": jnp.mean(lattice.wilson_loops(links, a, b).real) for a, b in loops},
             }
 
     chains, values = sampler.run(state, chains, args.draws, thin=5, observe=observe, chunk=chunk)

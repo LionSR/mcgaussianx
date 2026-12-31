@@ -162,6 +162,19 @@ class GaugeLattice:
             strings.append(reduce(G.multiply, [links[self.shifted(axis, k)] for k in range(length)]))
         return G.matrix(jnp.stack(strings))
 
+    def wilson_loops(self, theta: Array, width: int, height: int) -> Array:
+        """Traces around all rectangles, divided by the number of colors, of shape `(planes, n_sites)`.
+
+        A rectangle has its corner at a site, and `width` links along the first axis of its plane, see `planes`.
+        """
+        wide, high = self.strings(theta, width), self.strings(theta, height)
+        traces = []
+        for a, b in self.planes:
+            there = wide[a] @ high[b][self.shifted(a, width)]
+            back = high[b] @ wide[a][self.shifted(b, height)]
+            traces.append(jnp.einsum("xij,xij->x", there, back.conj()) / self.group.colors)
+        return jnp.stack(traces)
+
     def loops(self, theta: Array) -> Array:
         """The product of the four links around every plaquette, from its corner `x` and back."""
         G = self.group
