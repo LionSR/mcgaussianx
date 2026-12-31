@@ -433,12 +433,16 @@ class GaugeBackflow:
         size = colors * len(full)
         start = np.eye(lattice.n_sites * colors)[:, color_columns(full + empty, colors)]
         W = row(0, params["target"]["g"][:1], [start])[bits_to_indices(n, size)]
+        # Close to a zero of the first determinant large terms cancel, see `_log_moving`. In single precision the kinetic
+        # energy is wrong by order one where this determinant is 400 times smaller than usual, and a few such samples stop
+        # a minimization.
+        W = W.astype(jnp.result_type(W, jnp.complex128))
         solved, phase, log = solve_and_det(W[:, :size], W[:, size:])
         # For every directed link, the place of y among the full sites and that of x among the empty sites.
         of_y, of_x = np.array([full.index(k) for k in y]), np.array([empty.index(k) for k in x])
         blocks = solved.reshape(len(full), colors, len(empty), colors).swapaxes(1, 2)
         total = 1 + jnp.sum(weights * _small_det(blocks[of_y, of_x]))
-        if self.hops == 2:
+        if self.hops == 2 and min(len(full), len(empty)) > 1:  # otherwise any two links have a common site
             total += _pairs_of_minors(blocks, weights, of_y, of_x)
         F = self.matter.frames(params["target"], theta)[0]
         return log + jnp.log(phase * total) - log_det(F.conj().T @ F) / 2
