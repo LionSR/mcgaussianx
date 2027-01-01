@@ -152,7 +152,7 @@ def test_flips_are_ergodic_when_every_proposal_is_accepted():
     """Without interaction a fixed order of flips would alternate between two configurations."""
     K = -(jnp.eye(6, k=1) + jnp.eye(6, k=-1))
     state = mc.ClassicalField(jnp.asarray(1.0), jnp.asarray(0.0), None, lambda _, w: K + 0 * jnp.diag(w))
-    sampler = mc.Metropolis([mc.LocalSweep(mc.flip((0, 1)), np.arange(6)[:, None], delay=4)])
+    sampler = mc.Metropolis([mc.LocalSweep(mc.flip((0, 1)), np.arange(6)[:, None])])
     state = state.with_contour(3.0)
     chains = sampler.warmup(state, sampler.init(jax.random.key(0), state, jnp.zeros((256, 6))), 20)
     _, both = sampler.run(state, chains, 200, observe=lambda _, w: w[0] * w[1])

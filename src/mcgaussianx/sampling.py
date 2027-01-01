@@ -36,6 +36,8 @@ from .moves import Move
 
 __all__ = ["Block", "Chains", "Independent", "Metropolis"]
 
+CHAINS = "chains"  # name of the batch axis inside `advance`, for reductions over the chains of one device
+
 
 class Chains(NamedTuple):
     """Positions of all chains, step sizes and acceptance rates of all blocks, and the random key."""
@@ -105,14 +107,17 @@ def _positions(state: Any, x: Any) -> Any:
     return x
 
 
-def over_samples(f: Callable, *xs: Any, chunk: int | None = None) -> Any:
+def over_samples(f: Callable, *xs: Any, chunk: int | None = None, axis_name: str | None = None) -> Any:
     """`jax.vmap(f)(*xs)` on all local devices, with at most `chunk` samples at a time on each of them.
 
-    A number of samples that is not a multiple of the number of devices stays on one device.
+    A number of samples that is not a multiple of the number of devices stays on one device. Without a `chunk`, `f`
+    may use collective operations over the samples of its device by their `axis_name`.
     """
 
     def batch(*xs):
-        return jax.vmap(f)(*xs) if chunk is None else jax.lax.map(lambda x: f(*x), xs, batch_size=chunk)
+        if chunk is None:
+            return jax.vmap(f, axis_name=axis_name)(*xs)
+        return jax.lax.map(lambda x: f(*x), xs, batch_size=chunk)
 
     devices = jax.local_devices()
     n = len(jax.tree.leaves(xs)[0])
@@ -171,7 +176,7 @@ class Metropolis:
         rates = []
         for block, scale, k in zip(self.blocks, scales, jax.random.split(key, len(self.blocks)), strict=True):
             advance = partial(block.advance, state, scale)
-            x, log_p, rate = over_samples(advance, x, log_p, jax.random.split(k, len(log_p)))
+            x, log_p, rate = over_samples(advance, x, log_p, jax.random.split(k, len(log_p)), axis_name=CHAINS)
             rates.append(jnp.mean(rate))
         return x, log_p, tuple(rates)
 
