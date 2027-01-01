@@ -23,8 +23,8 @@ from mcgaussianx.gauge import (
     GaugeLattice,
     GaugeMatter,
     GaussianPEPS,
+    GaussianPEPSSweep,
     KogutSusskind,
-    PEPSSweep,
     Smearing,
     color_charge,
     laplacian,
@@ -463,7 +463,7 @@ def test_gaussian_peps(group):
     # Not a bound method of the PEPS, so that `laplacian` differentiates the whole determinant.
     general = Amplitude(state.params, lambda params, theta: peps.log_psi(params, theta))
     np.testing.assert_allclose(laplacian(state, links, lattice), laplacian(general, links, lattice), rtol=1e-9)
-    sweep = PEPSSweep(link_moves(lattice)[0], 2)
+    sweep = GaussianPEPSSweep(link_moves(lattice)[0], 2)
     moved, log_p, rate = sweep.advance(state, jnp.asarray(0.5), links, value, jax.random.key(3))
     assert rate > 0
     np.testing.assert_allclose(log_p, state.log_probability(moved), atol=1e-9)

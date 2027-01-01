@@ -147,6 +147,18 @@ The orbitals are a polynomial of the covariant hopping matrix applied to the str
 
 `GaugeMatter(..., backflow=Smearing(), dressing=Smearing())` replaces the links by a gauge-equivariant network of the links, in the hopping matrix of the fermions and in the loops of $\Psi_G$. Such networks come from the sampling of lattice actions. Gauss's law stays exact. Any class with the two methods of `mcgaussianx.gauge.LinkMap` works, if it is smooth in the links.
 
+`GaussianPEPS(lattice, copies)` is a gauged Gaussian PEPS of the links: virtual fermions in a Gaussian state, contracted exactly by one determinant. `GaussianPEPSSweep` moves its links with low-rank updates. To optimize it, or any other wavefunction of continuous fields, with the drivers of NetKet, use `field_state`:
+
+```python
+import netket as nk
+from mcgaussianx.netket import field_state
+
+ket, energy = field_state(state, H, sampler, chains.x, n_samples=1024, n_discard_per_chain=0, chunk_size=64)
+nk.driver.VMC_SR(energy, optax.sgd(0.02), diag_shift=1e-3, variational_state=ket).run(200)
+```
+
+The step in imaginary time is twice the learning rate, and `diag_shift` is an absolute number, while `shift` of `mc.minimize` is relative to the mean eigenvalue of the metric. On a computer with one GPU, set `NETKET_SHARDING=0`: NetKet otherwise evaluates the energy inside `jax.shard_map`, where the fast kernels for determinants do not run.
+
 ## Local updates without diagonalization
 
 `LocalSweep` obtains the change of the fermion determinant from a contour integral of the Green's function and updates that function by low-rank matrices. A sweep over $N$ sites costs $O(N^3)$ instead of $O(N^4)$. [`benchmarks/local_sweep/timing.py`](benchmarks/local_sweep/timing.py) compares it with one diagonalization per proposal. Milliseconds per sweep and chain on one A100 for 64 / 256 chains, with eight sweeps per matrix inversion:
