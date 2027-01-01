@@ -13,6 +13,7 @@ from gaussianx import experiment as ex
 
 HERE = Path(__file__).parent
 LATTICES = {(2, 12): "12x12", (3, 4): "4x4x4"}
+LOOPS = "cos", "loop_22", "loop_12", "loop_21"
 IQR = 1.349  # interquartile range of a normal distribution in units of its standard deviation
 
 
@@ -22,7 +23,12 @@ def runs(folder: Path) -> dict:
     for path in sorted(folder.glob("*.json")):
         r = json.loads(path.read_text())
         unit = r["g2"] * r["dimension"] * (r["dimension"] - 1) / 2
-        r |= {"energy": r["energy"] / unit, "energy_error": r["energy_error"] / unit}
+        r |= {k: r[k] / unit for k in ("energy", "energy_error", "electric", "electric_error")}
+        if "loop_22" in r:
+            a, b, c, d = (r[k] for k in LOOPS)
+            # The four errors are treated as independent.
+            r |= {"creutz": creutz(a, b, c, d) if min(a, b, c, d) > 0 else np.nan}
+            r["creutz_error"] = np.sqrt(sum((r[f"{k}_error"] / r[k]) ** 2 for k in LOOPS))
         r["valid"] = max(r["energy_rhat"], r["cos_rhat"]) < 1.01
         form = (r.get("map_layers", 1), r.get("map_width", 4)) if r["maps"] else (0, 0)
         found.setdefault((LATTICES[r["dimension"], r["L"]], round(4 / r["g2"] ** 2, 3), form), []).append(r)
@@ -30,16 +36,15 @@ def runs(folder: Path) -> dict:
 
 
 def mean(rows: list[dict], name: str) -> tuple[float, float]:
-    """Average of the seeds and its error."""
+    """Average of the two seeds. Its error is the larger of the statistical one and that from their difference."""
     values, errors = ([r[k] for r in rows] for k in (name, f"{name}_error"))
-    return float(np.mean(values)), float(np.sqrt(np.sum(np.square(errors))) / len(rows))
+    statistical = np.sqrt(np.sum(np.square(errors))) / len(rows)
+    return float(np.mean(values)), float(max(statistical, np.std(values, ddof=1) / np.sqrt(len(rows))))
 
 
-def creutz(rows: list[dict]) -> tuple[float, float]:
-    """Eq. (11) for the averages of the loops. The error treats the four loops as independent, which is too large."""
-    loops = [mean(rows, k) for k in ("cos", "loop_22", "loop_12", "loop_21")]
-    (a, _), (b, _), (c, _), (d, _) = loops
-    return -np.log(a * b / c / d), float(np.sqrt(sum((e / v) ** 2 for v, e in loops)))
+def creutz(W11, W22, W12, W21):
+    """Eq. (11) with the averages of the loops over the sites."""
+    return -np.log(W11 * W22 / W12 / W21)
 
 
 def released() -> dict:
@@ -53,6 +58,12 @@ def released() -> dict:
         elif r["quantity"] != "creutz":
             error /= IQR * np.sqrt(sites)
         table[r["lattice"], float(r["lambda"]), r["ansatz"], r["quantity"], samples] = value, error
+    for (lattice, lam, ansatz, quantity, samples), (value, error) in list(table.items()):
+        if quantity == "energy":
+            # The released energy is the electric energy of all plaquettes plus lambda (1 - W11), see the README.
+            W11, spread = table[lattice, lam, ansatz, "W11", samples]
+            electric = value - lam * (1 - W11), float(np.hypot(error, lam * spread))
+            table[lattice, lam, ansatz, "electric", samples] = electric
     return table
 
 
@@ -61,27 +72,27 @@ def main() -> None:
     rows = []
     for (lattice, lam, _), seeds in sorted(ours.items()):
         good = [r for r in seeds if r["valid"]]
-        quantities = {
-            "energy": (mean(good, "energy"), theirs[lattice, lam, "network", "energy", 65536]),
-            "W11": (mean(good, "cos"), theirs[lattice, lam, "network", "W11", 65536]),
-        }
+        ours_of = {"energy": "energy", "electric": "electric", "W11": "cos"}
+        quantities = {k: (mean(good, v), theirs[lattice, lam, "network", k, 65536]) for k, v in ours_of.items()}
         W22 = theirs.get((lattice, lam, "network", "W22", 524288))
         if W22 and W22[0] > 5 * W22[1]:
             value, error = mean(good, "loop_22")
             if value > 5 * error:
-                quantities["creutz"] = creutz(good), theirs[lattice, lam, "network", "creutz", 524288]
-        first, second = (good[i] for i in (0, 1))
-        apart = (first["energy"] - second["energy"]) / np.hypot(first["energy_error"], second["energy_error"])
+                loops = [theirs[lattice, lam, "network", k, 524288][0] for k in ("W11", "W22", "W12", "W21")]
+                spread = theirs[lattice, lam, "network", "creutz", 524288][1]
+                quantities["creutz"] = mean(good, "creutz"), (creutz(*loops), spread)
+                ours_of["creutz"] = "creutz"
         for name, ((value, error), (reference, spread)) in quantities.items():
             jastrow = theirs.get((lattice, lam, "jastrow", name, 65536), ("",))[0]
             difference = value - reference
             sigma = difference / np.hypot(error, spread)
-            rhat = max(r["energy_rhat" if name == "energy" else "cos_rhat"] for r in good)
+            first, second = ((r[ours_of[name]], r[f"{ours_of[name]}_error"]) for r in good)
+            apart = abs(first[0] - second[0]) / np.hypot(first[1], second[1])
             row = [lattice, lam, name, len(good), value, error, reference, spread, jastrow, difference]
-            row += [100 * difference / reference, sigma, rhat, abs(apart) if name == "energy" else ""]
+            row += [100 * difference / reference, sigma, apart]
             rows.append([f"{v:.7g}" if isinstance(v, float) else v for v in row])
-    columns = "lattice,lambda,quantity,seeds,ours,error,network,network_error,jastrow,difference,percent,sigma,rhat"
-    ex.write_rows(HERE / "comparison.csv", rows, [*columns.split(","), "sigma_between_seeds"])
+    columns = "lattice,lambda,quantity,seeds,ours,error,network,network_error,jastrow,difference,percent,sigma,sigma_between_seeds"
+    ex.write_rows(HERE / "comparison.csv", rows, columns.split(","))
 
     ladder = []
     for folder in (HERE / "data", HERE / "data" / "ladder", HERE / "data" / "trials"):
