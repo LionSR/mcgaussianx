@@ -354,6 +354,20 @@ def file_name(args) -> str:
     return f"L{args.L}_g{args.g2:.4g}_t{args.t:g}_m{args.mass:g}{kind}_s{args.seed}"
 
 
+def new_starts(state, chains, chunk):
+    """Let the chains far below the others in ln|psi|^2 start again at the positions of others, and count them.
+
+    A random start can lead to a region of high energy with a negligible weight that a chain does not leave in any time
+    that we can afford. This is done within the warmup, so that no samples are selected.
+    """
+    log_p = np.asarray(mc.sampling.over_samples(state.log_probability, chains.x, chunk=chunk))
+    spread = 1.4826 * np.median(np.abs(log_p - np.median(log_p)))
+    low = log_p < np.median(log_p) - 10 * spread
+    source = np.arange(len(log_p))
+    source[low] = np.resize(np.flatnonzero(~low), low.sum())
+    return chains._replace(x=jax.tree.map(lambda v: v[source], chains.x)), int(low.sum())
+
+
 def checkpoint(args) -> Path:
     return args.out / f"{file_name(args)}.checkpoint"
 
@@ -384,7 +398,8 @@ def run(args) -> None:
         state, sampler, x, history, observe = sample_fermions(args, lattice, H, state, links, grown, checkpoint(args))
         x["link"] = mixed(jax.random.fold_in(key, 100))
         chains = sampler.init(jax.random.fold_in(key, 101), state, x)
-        chains = sampler.warmup(state, chains, 2 * args.warmup)
+        chains, replaced = new_starts(state, sampler.warmup(state, chains, args.warmup), args.chunk)
+        chains = sampler.warmup(state, chains, args.warmup)
         chunk = args.chunk
     else:
         chunk = args.chunk if args.pure else None
@@ -438,6 +453,7 @@ def run(args) -> None:
         "large_steps": args.large_steps if args.smaller else 0,
         "single": args.single,
         "fermion_electric": args.fermion_electric,
+        "replaced_starts": replaced if args.backflow else 0,
         "steps": 4 * (args.steps // 4),
         "chains": args.chains,
         "warmup": args.warmup,

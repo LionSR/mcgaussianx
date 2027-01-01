@@ -17,9 +17,9 @@ The list was written on 2027-01-01. The runs for Figs. 5, 6 and 9 are older than
 | Fig. 3 | violation of Gauss's law at random parameters, 12×12 | not repeated as a figure: a test checks that the terms of the energy do not change under gauge transformations |
 | Fig. 4 | the flux at $g^2=0$, which is $\pi$ | excluded: the exact limit, which this ansatz contains |
 | Fig. 5 | energy without fermions, 8×8, 39 values of $g^2$ | all values |
-| Fig. 6 | $\langle\cos\theta_p\rangle$ with two species, $L=8$ to 16 | $L=8$, 17 values of $g^2>0$; the other sizes come with the runs for Fig. 7 |
-| Fig. 7 | correlation ratio $r_\mathrm{AFM}$, $L=8$ to 16, and its crossings | planned: all five sizes at the 17 values of $g^2>0$ |
-| Fig. 8 | spin correlations on 16×16 at $g^2=0.1$ and 0.85 | planned: both values |
+| Fig. 6 | $\langle\cos\theta_p\rangle$ with two species, $L=8$ to 16 | $L=8$, 17 values of $g^2>0$. Compared. The other sizes are in `data/spins`, but their published points were not read |
+| Fig. 7 | correlation ratio $r_\mathrm{AFM}$, $L=8$ to 16, and its crossings | all five sizes at the 17 values of $g^2>0$. Partial: the published values do not follow from the definition in the paper |
+| Fig. 8 | spin correlations on 16×16 at $g^2=0.1$ and 0.85 | both values. Compared |
 | Fig. 9 | energies at finite chemical potential, 8×8 | five values of $\mu$ for each of two masses |
 | Fig. 10 | acceptance of their moves | excluded: a property of their sampler |
 
@@ -32,6 +32,44 @@ Rules for Figs. 7 and 8:
 3. We give signed differences, ours minus published, with the jackknife error over the chains. R-hat of the flux and energy must be below 1.01 and the rest is marked.
 4. The normalization of the correlations in Fig. 8 is not stated beyond Eq. (37). If one common factor is needed, it is reported as a fit.
 5. Crossings come from linear interpolation between the values of $g^2$, for our and the published curves in the same way.
+
+## Spin correlations with two species, $g_\mathrm{mag}=1/g^2$
+
+![Figs. 7 and 8 of the paper with our values](spins.webp)
+
+Solid lines and crosses are ours and open symbols are published. The crosses at $g^2=0$ are exact. [`data/spins.csv`](data/spins.csv), [`data/crossings.csv`](data/crossings.csv) and [`data/decay.csv`](data/decay.csv) have all values, made by `spins.py`.
+
+**Fig. 8 agrees, and Fig. 7 does not.** On 16×16 the correlations along an axis need no common factor:
+
+- At $g^2=0.1$ they differ by at most 3% for the full and 7% for the connected part up to $r=3$, and by up to 16% at $r=5$ and 7, where they are below $10^{-3}$.
+- At 0.85 the connected part agrees within 13% and the plateau of the full part is 0.0317 here and 0.0353 in the paper, 10% lower.
+
+The correlation ratio of Fig. 7 is lower than ours by 0.002 to 0.10, mostly far more than our errors of about $10^{-4}$. Two checks show that the published ratio does not follow from Eqs. (37) and (38):
+
+- **The limit $g^2=0$ is exact.** The fermions are free there, in the flux $\pi$ and with the boundary of lowest energy, and Wick's theorem gives the ratio:
+
+| $L$ | 8 | 10 | 12 | 14 | 16 |
+|---|---|---|---|---|---|
+| exact, $g^2=0$ | 0.0998 | 0.0713 | 0.0537 | 0.0420 | 0.0338 |
+| ours, $g^2=0.05$ of the paper | 0.1062 | 0.0767 | 0.0584 | 0.0461 | 0.0375 |
+| published, $g^2=0$ | 0.0666 | 0.0477 | 0.0365 | 0.0295 | 0.0242 |
+
+- **Fig. 8 of the paper implies other values for $L=16$.** With its long-range part and our connected part the ratio is 0.047 at $g^2=0.1$ and 0.867 at 0.85. We find 0.045 and 0.854, and Fig. 7 has 0.037 and 0.787.
+
+We do not know the reason. If the term of equal sites in Eq. (37) is counted twice, the values at $g^2=0$ become 0.0666 and 0.0475 for $L=8$ and 10, as published, and 0.0225 for 16. The same change makes the ratio up to 0.06 too small between 0.2 and 0.5, so it does not explain the whole figure. This test was made after the results were known.
+
+**Crossings**, in the published units:
+
+| sizes | 8, 10 | 10, 12 | 12, 14 | 14, 16 |
+|---|---|---|---|---|
+| ours | 0.295 | 0.235 | 0.197 | 0.159 |
+| published | 0.286 | 0.211 | 0.210 | 0.199 |
+
+The published crossings change little beyond $L=10$ and give the critical coupling 0.15(2). Ours fall with every size and do not support this value. They do not show that the critical coupling is zero either: four sizes are too few, and the state has no network, so its own error is unknown for this quantity.
+
+**The factor of two in $g^2$.** With Eq. (38) as it stands, one factor for all sizes fits best at 1.76, with a root mean square difference of 0.016. With the equal-site term twice it is 2.10 and 0.017. Without a factor the difference is 0.23 or more. This supports the factor two of Fig. 6 but does not fix it independently. Fig. 8 was compared only with this factor.
+
+**Convergence and cost.** All 94 runs have R-hat below 1.005. Every point has one seed, so the errors contain the sampling only. The points took 1 to 20 minutes each on one A100 in double precision, 13 GPU hours in total. The first six runs had wrong errors and were repeated with the same seeds.
 
 ## Without fermions, $g_\mathrm{mag}=1/g^2$
 
@@ -158,6 +196,8 @@ python compact_qed.py run two_flavors --g2 1.0 --backflow --smaller 4 --steps 90
 python compact_qed.py run finite_density --g2 0.4 --draws 32 --mu 1.5         # species mixed, about 220 s
 python compact_qed.py run finite_density --g2 0.4 --draws 32 --imbalance 4    # fixed number
 python compact_qed.py collect data
+python compact_qed.py run two_flavors --L 16 --g2 1.7 --draws 32 --spins --out data/spins    # for spins.py
+python spins.py
 python plot.py data figure.pdf
 ```
 

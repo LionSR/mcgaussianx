@@ -452,7 +452,7 @@ def test_spin_correlations():
 @pytest.mark.parametrize("group", [U1(), SU2()], ids=["U1", "SU2"])
 def test_gaussian_peps(group):
     """The determinant is gauge invariant, and the low-rank derivatives and sweeps agree with the whole one."""
-    lattice = GaugeLattice((2, 3), group=group)
+    lattice = GaugeLattice((2, 4), group=group)
     peps = GaussianPEPS(lattice, copies=2)
     state = peps.state(key=jax.random.key(0))
     links, g = lattice.random(jax.random.key(1)), group.random(jax.random.key(2), (lattice.n_sites,))

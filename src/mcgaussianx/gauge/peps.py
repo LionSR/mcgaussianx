@@ -31,80 +31,120 @@ class GaussianPEPS:
     $L(U)$ joins the leg of `x` that points along `e` to the leg of `x + e` that points back, with $U_{x,e}$ one way
     and $U_{x,e}^\dagger$ the other. Hence $\ln\Psi=-\sum_n\frac1n\mathrm{tr}\,(TL)^n$ is a sum over closed loops, and at $T=0$ the
     state is the one without electric field. It is real for a real symmetric $T$, but may change its sign.
+
+    Every link joins an even to an odd site. The modes of the odd sites are therefore eliminated exactly, and with
+    $D=L_{eo}(T\otimes1)L_{oe}$ the determinant is that of $1-(T\otimes1)D$ on the even sites, where $D$ has one block per odd site.
     """
 
     lattice: GaugeLattice
     copies: int = 1
 
     def __post_init__(self):
-        if not self.lattice.periodic:
-            raise ValueError("GaussianPEPS needs a periodic lattice.")
+        if not self.lattice.periodic or any(n % 2 for n in self.lattice.shape):
+            raise ValueError("GaussianPEPS needs a periodic lattice with even lengths.")
 
     @property
     def legs(self) -> int:
         """Number of legs of a site times `copies`."""
         return 2 * self.lattice.dimension * self.copies
 
-    def _blocks(self, U: Array) -> Array:
-        """$L$ between the leg at `x` and the one at the far end of a link with the matrix `U`, for all copies and colors."""
-        zero = jnp.zeros_like(U)
-        return jnp.kron(jnp.block([[zero, U], [U.conj().T, zero]]), jnp.eye(self.copies, dtype=U.dtype))
-
     @cached_property
-    def ends(self) -> np.ndarray:
-        """Numbers of the modes that every link joins, in the order of `_blocks`: ends, colors, copies."""
-        d, c, colors = self.lattice.dimension, self.copies, self.lattice.group.colors
-        axis = np.repeat(np.arange(d), self.lattice.n_sites)[:, None]
-        leg = axis + d * np.arange(2)  # the first d legs of a site point forward
-        site = self.lattice.links
-        number = (site * 2 * d + leg)[:, :, None, None] * c * colors
-        number = number + np.arange(colors)[:, None] + colors * np.arange(c)
-        return number.reshape(self.lattice.n_links, -1)
+    def places(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """The odd site of every link and the leg there, the link of every leg of the odd sites, and the even modes it reaches.
 
-    def _hopping(self, theta: Array) -> Array:
-        """The matrix $L$."""
-        blocks = jax.vmap(lambda u: self._blocks(self.lattice.group.matrix(u)))(theta)
-        n = self.lattice.n_sites * self.legs * self.lattice.group.colors
-        return jnp.zeros((n, n), blocks.dtype).at[self.ends[:, :, None], self.ends[:, None, :]].add(blocks)
+        The first d legs of a site point forward. The modes are ordered by legs, copies and colors.
+        """
+        lattice, d = self.lattice, self.lattice.dimension
+        parity = np.stack(np.unravel_index(np.arange(lattice.n_sites), lattice.shape)).sum(0) % 2
+        number = np.where(parity, np.cumsum(parity), np.cumsum(1 - parity)) - 1  # within the sites of the same parity
+        axis = np.repeat(np.arange(d), lattice.n_sites)
+        ends, legs = lattice.links, np.stack([axis, axis + d], axis=1)
+        every = np.arange(lattice.n_links)
+        odd = parity[ends[:, 1]]  # which end is the odd one
+        site, leg = number[ends[every, odd]], legs[every, odd]
+        links = np.zeros((lattice.n_sites // 2, 2 * d), int)
+        links[site, leg] = every
+        reached = number[ends[every, 1 - odd]] * 2 * d + legs[every, 1 - odd]
+        modes = reached[links][:, :, None] * self._modes_of_leg + np.arange(self._modes_of_leg)
+        return site, leg, links, modes.reshape(len(links), -1)
 
-    def _times_pairs(self, params: dict, matrix: Array) -> Array:
-        r"""$(T\otimes1)$ times a matrix."""
-        T = (params["T"] + params["T"].T) / 2
-        rows = matrix.reshape(self.lattice.n_sites, self.legs, self.lattice.group.colors, -1)
-        return jnp.einsum("lm,xman->xlan", T, rows).reshape(matrix.shape)
+    @property
+    def _modes_of_leg(self) -> int:
+        return self.copies * self.lattice.group.colors
+
+    def _inward(self, U: Array, forward: Array) -> Array:
+        """The matrix of $L$ from the odd to the even end of a link with the matrix `U`, which points from the odd one if `forward`."""
+        return jnp.where(forward, U.conj().T, U)
+
+    def _pairs(self, params: dict) -> Array:
+        """$T$ with the axes leg, copy, leg, copy."""
+        d = 2 * self.lattice.dimension
+        return ((params["T"] + params["T"].T) / 2).reshape(d, self.copies, d, self.copies)
+
+    def _around(self, theta: Array, links: Array) -> Array:
+        """The matrices `_inward` of the links of one odd site."""
+        forward = jnp.arange(len(links)) < self.lattice.dimension
+        return jax.vmap(lambda u, f: self._inward(self.lattice.group.matrix(u), f))(theta[links], forward)
+
+    def _system(self, params: dict, theta: Array) -> tuple[Array, Array]:
+        r"""$1-(T\otimes1)D$ and $T\otimes1$ on the even sites."""
+        _, _, links, modes = self.places
+        colors, half = self.lattice.group.colors, self.lattice.n_sites // 2
+        V = jax.vmap(lambda around: self._around(theta, around))(jnp.asarray(links))
+        D = jnp.einsum("acbe,xaik,xbjk->xacibej", self._pairs(params), V, V.conj())
+        n = modes.size
+        D = jnp.zeros((n, n), D.dtype).at[modes[:, :, None], modes[:, None, :]].add(D.reshape(half, modes.shape[1], -1))
+        T = self._pairs(params).reshape(self.legs, self.legs)
+        product = jnp.einsum("lm,xman->xlan", T, D.reshape(half, self.legs, colors, n)).reshape(n, n)
+        return jnp.eye(n) - product, jnp.kron(jnp.eye(half), jnp.kron(T, jnp.eye(colors))).astype(D.dtype)
 
     def log_psi(self, params: dict, theta: Array) -> Array:
         r"""$\ln|\Psi|$ for one configuration of the links."""
-        L = self._hopping(theta)
-        return jnp.linalg.slogdet(jnp.eye(len(L)) - self._times_pairs(params, L))[1]
+        return jnp.linalg.slogdet(self._system(params, theta)[0])[1]
 
     def propagator(self, params: dict, theta: Array) -> Array:
-        r"""$S=(1-TL)^{-1}T$. If $L$ changes by $\Delta$, $\Psi$ is multiplied by $\det(1-S\Delta)$, where only the modes of $\Delta$ matter."""
-        L = self._hopping(theta)
-        one = jnp.eye(len(L), dtype=L.dtype)
-        return jnp.linalg.solve(one - self._times_pairs(params, L), self._times_pairs(params, one))
+        r"""$S=(1-TD)^{-1}T$ on the even sites, which is Hermitian."""
+        return jnp.linalg.solve(*self._system(params, theta))
 
-    def change(self, old: Array, new: Array) -> Array:
-        r"""$\Delta$ on the modes of one link."""
+    def change(self, params: dict, theta: Array, link: Array, new: Array) -> Array:
+        r"""$Z$ on the even modes that the odd site of `link` reaches, if this link becomes `new`.
+
+        The change of $D$ is $ZJZ^\dagger$ with $J=\begin{pmatrix}0&1\\1&0\end{pmatrix}$, since only the row and the column of one leg change. The first
+        half of $Z$ selects this leg. The block of $D$ between the leg and itself does not contain the link.
+        """
+        site, leg, links, _ = (jnp.asarray(v) for v in self.places)
+        leg = leg[link]
+        V = self._around(theta, links[site[link]])
         matrix = self.lattice.group.matrix
-        return self._blocks(matrix(new) - matrix(old))
+        delta = self._inward(matrix(new) - matrix(theta[link]), leg < self.lattice.dimension)
+        others = jnp.arange(len(V)) != leg
+        G = jnp.einsum("b,bcf,bik,jk->bcifj", others, self._pairs(params)[:, :, leg], V, delta.conj())
+        size = self._modes_of_leg
+        first = jnp.kron((~others).astype(V.dtype)[:, None], jnp.eye(size))
+        return jnp.concatenate([first, G.reshape(len(first), size)], axis=1)
+
+    def core(self, S: Array, Z: Array) -> Array:
+        r"""$J-Z^\dagger SZ$ for $S$ on the modes of `Z`. Its determinant is, up to a sign, the ratio of the new and the old $\Psi$."""
+        half = Z.shape[1] // 2
+        return jnp.roll(jnp.eye(2 * half), half, axis=0) - Z.conj().T @ S @ Z
 
     def derivatives(self, params: dict, theta: Array) -> tuple[Array, Array]:
         r"""First derivatives of $\ln|\Psi|$ along every link and the sum of the second ones, from one inverse."""
         S = self.propagator(params, theta)
-        near = S[self.ends[:, :, None], self.ends[:, None, :]]
+        site, _, _, modes = self.places
+        near = S[modes[:, :, None], modes[:, None, :]]
         group = self.lattice.group
 
-        def along(link, S):
+        def along(link):
             def moved(s):
-                delta = self.change(link, group.displace(link, s))
-                return jnp.linalg.slogdet(jnp.eye(len(S)) - S @ delta)[1]
+                Z = self.change(params, theta, link, group.displace(theta[link], s))
+                return jnp.linalg.slogdet(self.core(near[jnp.asarray(site)[link]], Z))[1]
 
             ones = jnp.ones(group.dimension, theta.dtype)
             _, first, second = forward_laplacian(moved, 0 * ones, ones)
             return first, second
 
-        first, second = jax.vmap(along)(theta, near)
+        first, second = jax.vmap(along)(jnp.arange(len(theta)))
         return first.ravel(), jnp.sum(second)
 
     def state(self, corner: float = 0.3, key: Array | None = None) -> Amplitude:
@@ -134,8 +174,8 @@ def peps_of(state: Amplitude) -> GaussianPEPS | None:
 class PEPSSweep:
     """`repeat` sweeps over the links of a `GaussianPEPS`, for `Metropolis`.
 
-    `move` proposes a new value for one link at a time. Its probability needs a determinant of the size of the modes of
-    the link, and an accepted one is a low-rank update of `GaussianPEPS.propagator`, which is computed anew for every sweep.
+    `move` proposes a new value for one link at a time. Its probability needs a determinant of the size of two legs, and
+    an accepted one is a low-rank update of `GaussianPEPS.propagator`, which is computed anew for every sweep.
     """
 
     move: Move
@@ -150,21 +190,22 @@ class PEPSSweep:
     def advance(self, state: Amplitude, scale: Array, x: Array, log_p: Array, key: Array):
         """Sweep one chain; return the position, its log-probability and the acceptance."""
         peps = peps_of(state)
-        ends = jnp.asarray(peps.ends)
+        site, _, _, modes = (jnp.asarray(v) for v in peps.places)
 
         def attempt(carry, inputs):
             x, log_p, S = carry
             link, key = inputs
             propose_key, accept_key = jax.random.split(key)
             new, correction = self.move.propose(propose_key, x[link][None], scale, None)
-            modes = ends[link]
-            delta = peps.change(x[link], new[0])
-            ratio = jnp.eye(len(modes)) - S[modes][:, modes] @ delta
-            change = 2 * jnp.linalg.slogdet(ratio)[1]
+            near = modes[site[link]]
+            Z = peps.change(state.params, x, link, new[0])
+            core = peps.core(S[near][:, near], Z)
+            change = 2 * jnp.linalg.slogdet(core)[1]
             accept = -jax.random.exponential(accept_key, (), log_p.dtype) < change + correction
-            update = jnp.where(accept, delta @ jnp.linalg.solve(ratio, S[modes]), 0)
+            SZ = S[:, near] @ Z
+            update = jnp.where(accept, jnp.linalg.solve(core, SZ.conj().T), 0)
             x = x.at[link].set(jnp.where(accept, new[0], x[link]))
-            return (x, log_p + jnp.where(accept, change, 0), S + S[:, modes] @ update), accept
+            return (x, log_p + jnp.where(accept, change, 0), S + SZ @ update), accept
 
         def sweep(carry, key):
             x, log_p = carry
