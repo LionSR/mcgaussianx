@@ -1,4 +1,7 @@
-"""Draw the string tension and the quenches next to the published curves: python plot.py data figure.pdf"""
+"""Draw the string tension and the quenches next to the published curves: python plot.py data figure.pdf
+
+With small.pdf or maps.pdf as the last argument it draws Fig. 8 or Fig. 14 of the paper.
+"""
 
 import sys
 from pathlib import Path
@@ -71,5 +74,52 @@ def main(data: Path, output: Path) -> None:
         ng.plotting.savefig(figure, output, webp=output.with_suffix(".webp"))
 
 
+def small(data: Path, output: Path) -> None:
+    """Fig. 8: energy per plaquette on 3x3 with the energy of Z3, and the variance of the electric field."""
+    rows, published = ex.read_rows(data / "small.csv"), ex.read_rows(HERE / "published_small.csv")
+    with ng.plotting.style():
+        figure, axis = plt.subplots(figsize=(4.2, 2.8), layout="constrained")
+        inset = axis.inset_axes([0.52, 0.64, 0.45, 0.3])
+        for a, name, marker, label, color in (
+            (axis, "energy", "o", "variational", "C0"),
+            (axis, "energy_z3", "P", r"exact, $\mathbb{Z}_3$", "C1"),
+            (inset, "variance", "o", None, "C0"),
+        ):
+            theirs = [(float(r["g2"]), float(r["value"])) for r in published if r["quantity"] == name]
+            a.plot(*([float(r[k]) for r in rows] for k in ("g2", name)), marker, ms=3, color=color, label=label)
+            a.plot(*zip(*theirs, strict=True), "s", mfc="none", mec="k", ms=5, mew=0.5)
+        axis.plot([], [], "s", mfc="none", mec="k", ms=5, mew=0.5, label="published")
+        axis.set(xlabel="$g^2$", ylabel="$E/L^2$")
+        inset.set(xlabel="$g^2$", ylabel="Var($E$)")
+        axis.legend(loc="lower center")
+        ng.plotting.savefig(figure, output, webp=output.with_suffix(".webp"))
+
+
+def maps(data: Path, output: Path) -> None:
+    """Fig. 14: the field on every link at three times after the quench with charges, ours above the published one."""
+    ours, theirs = ex.read_rows(data / "string_maps.csv"), ex.read_rows(HERE / "published_maps.csv")
+    norm = plt.Normalize(-1, 1)
+    with ng.plotting.style():
+        figure, axes = plt.subplots(2, 3, figsize=(7.0, 4.6), layout="constrained", sharex=True, sharey=True)
+        for row, rows, name in ((axes[0], ours, "this record"), (axes[1], theirs, "published")):
+            for axis, t in zip(row, (0.0, 0.2, 2.0), strict=True):
+                for r in rows:
+                    if abs(float(r["t"]) - t) > 1e-6:
+                        continue
+                    x, y = int(r["x1"]), int(r["x2"])
+                    across = r["direction"] == "0"
+                    ends = ((x + 0.12, x + 0.88), (y, y)) if across else ((x, x), (y + 0.12, y + 0.88))
+                    color = plt.get_cmap("RdBu")(norm(float(r["E"])))
+                    axis.plot(*ends, color="0.5", lw=4.2, solid_capstyle="round", snap=False)
+                    axis.plot(*ends, color=color, lw=3.2, solid_capstyle="round", snap=False)
+                axis.plot(2, 4, "o", color="tab:blue", ms=5, zorder=4)
+                axis.plot(6, 4, "o", color="tab:red", ms=5, zorder=4)
+                axis.set(aspect="equal", xticks=range(8), yticks=range(8), title=f"$t={t:.2f}$, {name}")
+                axis.grid(False)
+        figure.colorbar(plt.cm.ScalarMappable(norm, "RdBu"), ax=axes, shrink=0.8, label="electric field")
+        ng.plotting.savefig(figure, output, webp=output.with_suffix(".webp"))
+
+
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), Path(sys.argv[2]))
+    folder, name = Path(sys.argv[1]), Path(sys.argv[2])
+    {"small.pdf": small, "maps.pdf": maps}.get(name.name, main)(folder, name)

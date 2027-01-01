@@ -86,6 +86,8 @@ class Smearing:
     This is stout smearing if $c$ is a constant. Here $c_{lp}$ is a convolutional network of the traces of all
     plaquettes, with `width` hidden channels and kernels of odd size `kernel` along every axis, and commutes with translations.
     The exponential is replaced by `group.element`, which has the same symmetry.
+
+    With `width` 0 there is no network: $c$ has one free number for every axis of the link, every other axis and side.
     """
 
     layers: int = 1
@@ -98,6 +100,8 @@ class Smearing:
         inputs = len(lattice.planes) * (1 + lattice.group.complex_traces)
         # A link has two plaquettes in the plane with every other axis.
         outputs = 2 * lattice.dimension * (lattice.dimension - 1)
+        if not self.width:
+            return [{"constant": jnp.zeros(outputs)} for _ in range(self.layers)]
         return [
             {
                 "hidden": random_kernel(k, lattice, self.width, inputs, self.kernel),
@@ -117,10 +121,13 @@ class Smearing:
     def _layer(self, params: dict, lattice: GaugeLattice, links: Array) -> Array:
         G, shape, axes = lattice.group, lattice.shape, range(lattice.dimension)
         loops = lattice.loops(links)
-        traces = G.trace(loops)
-        image = jnp.stack(real_parts(lattice, traces)).reshape(-1, *shape)
-        hidden = jnp.tanh(convolve(params["hidden"], image, params["bias"]))
-        c = convolve(params["out"], hidden, params["constant"]).reshape(len(axes), -1, 2, *shape)
+        if self.width:
+            image = jnp.stack(real_parts(lattice, G.trace(loops))).reshape(-1, *shape)
+            hidden = jnp.tanh(convolve(params["hidden"], image, params["bias"]))
+            c = convolve(params["out"], hidden, params["constant"])
+        else:
+            c = jnp.broadcast_to(params["constant"].reshape(-1, *(1,) * len(axes)), (len(params["constant"]), *shape))
+        c = c.reshape(len(axes), -1, 2, *shape)
 
         grid = links.reshape(-1, *shape, *G.link_shape)
         P = dict(zip(lattice.planes, loops.reshape(-1, *shape, *G.link_shape), strict=True))

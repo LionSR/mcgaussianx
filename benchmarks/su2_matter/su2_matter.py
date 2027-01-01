@@ -276,9 +276,10 @@ def problem(args):
     if args.fermion_electric != 1:
         fields = (lattice, H.g2, H.magnetic, H.t, H.mass, H.mu)
         H = ScaledElectric(*fields, jnp.asarray(args.fermion_electric))
-    maps = {"dressing": Smearing(1, 4)} if args.maps else {}
+    smearing = Smearing(args.map_layers, args.map_width)
+    maps = {"dressing": smearing} if args.maps else {}
     if args.maps and species:
-        maps["backflow"] = Smearing(1, 4)
+        maps["backflow"] = smearing
     state = GaugeMatter(lattice, species, args.degree, **maps).state(
         hopping=args.t, flux=0.8 * min(1.0, magnetic / args.g2)
     )
@@ -338,6 +339,7 @@ def file_name(args) -> str:
         + f"_su{args.colors}" * (args.colors != 2)
         + f"_b{args.baryons}" * bool(args.baryons)
         + "_maps" * args.maps
+        + f"{args.map_layers}x{args.map_width}" * (args.maps and (args.map_layers, args.map_width) != (1, 4))
         + "_backflow" * args.backflow
     )
     kind += f"_n{args.backflow_steps}" * (args.backflow and args.backflow_steps != 450)
@@ -350,6 +352,20 @@ def file_name(args) -> str:
     kind += f"_r{args.refresh}" * bool(args.refresh)
     kind += f"_from{args.smaller}" * bool(args.smaller) + f"_w{args.fermion_electric:g}" * (args.fermion_electric != 1)
     return f"L{args.L}_g{args.g2:.4g}_t{args.t:g}_m{args.mass:g}{kind}_s{args.seed}"
+
+
+def new_starts(state, chains, chunk):
+    """Let the chains far below the others in ln|psi|^2 start again at the positions of others, and count them.
+
+    A random start can lead to a region of high energy with a negligible weight that a chain does not leave in any time
+    that we can afford. This is done within the warmup, so that no samples are selected.
+    """
+    log_p = np.asarray(mc.sampling.over_samples(state.log_probability, chains.x, chunk=chunk))
+    spread = 1.4826 * np.median(np.abs(log_p - np.median(log_p)))
+    low = log_p < np.median(log_p) - 10 * spread
+    source = np.arange(len(log_p))
+    source[low] = np.resize(np.flatnonzero(~low), low.sum())
+    return chains._replace(x=jax.tree.map(lambda v: v[source], chains.x)), int(low.sum())
 
 
 def checkpoint(args) -> Path:
@@ -382,16 +398,18 @@ def run(args) -> None:
         state, sampler, x, history, observe = sample_fermions(args, lattice, H, state, links, grown, checkpoint(args))
         x["link"] = mixed(jax.random.fold_in(key, 100))
         chains = sampler.init(jax.random.fold_in(key, 101), state, x)
-        chains = sampler.warmup(state, chains, 2 * args.warmup)
+        chains, replaced = new_starts(state, sampler.warmup(state, chains, args.warmup), args.chunk)
+        chains = sampler.warmup(state, chains, args.warmup)
         chunk = args.chunk
     else:
-        chunk = None
+        chunk = args.chunk if args.pure else None
 
         def observe(state, links):
             terms = {k: jnp.sum(v) for k, v in H.densities(state, links).items() if k != "chemical"}
             total = sum(terms.values())
             gauge = state if args.pure else state.control
             slope = jax.grad(lambda s: gauge.log_psi(gauge.params, lattice.group.displace(links, s)))
+            loops = ((1, 2), (2, 1), (2, 2)) if args.pure else ()
             electric = args.g2 / 2 * jnp.sum(slope(jnp.zeros((lattice.n_links, lattice.group.dimension))) ** 2)
             return {
                 **{k: v.real / lattice.n_sites for k, v in terms.items()},
@@ -399,6 +417,7 @@ def run(args) -> None:
                 "imaginary": total.imag / lattice.n_sites,
                 "electric_of_links": electric / lattice.n_sites,
                 "cos": jnp.mean(lattice.plaquette_traces(links).real),
+                **{f"loop_{a}{b}": jnp.mean(lattice.wilson_loops(links, a, b).real) for a, b in loops},
             }
 
     chains, values = sampler.run(state, chains, args.draws, thin=5, observe=observe, chunk=chunk)
@@ -416,6 +435,8 @@ def run(args) -> None:
         "colors": args.colors,
         "baryons": args.baryons,
         "maps": args.maps,
+        "map_layers": args.map_layers if args.maps else 0,
+        "map_width": args.map_width if args.maps else 0,
         "backflow": args.backflow,
         "backflow_steps": args.backflow_steps if args.backflow else 0,
         "momentum": args.momentum,
@@ -432,6 +453,7 @@ def run(args) -> None:
         "large_steps": args.large_steps if args.smaller else 0,
         "single": args.single,
         "fermion_electric": args.fermion_electric,
+        "replaced_starts": replaced if args.backflow else 0,
         "steps": 4 * (args.steps // 4),
         "chains": args.chains,
         "warmup": args.warmup,
@@ -479,6 +501,8 @@ def collect(args) -> None:
         "t",
         "mass",
         "maps",
+        "map_layers",
+        "map_width",
         "backflow",
         "backflow_steps",
         "momentum",
@@ -521,6 +545,9 @@ def collect(args) -> None:
         "single": False,
     }
     rows = [absent | json.loads(p.read_text()) for p in sorted(args.data.glob("*.json"))]
+    for r in rows:  # older files have no size of the maps, which was fixed
+        r.setdefault("map_layers", 1 if r["maps"] else 0)
+        r.setdefault("map_width", 4 if r["maps"] else 0)
     table = []
     for r in sorted(
         rows,
@@ -531,6 +558,8 @@ def collect(args) -> None:
             r["baryons"],
             r["L"],
             r["maps"],
+            r["map_layers"],
+            r["map_width"],
             r["backflow"],
             -r["fermion_electric"],
             -r["g2"],
@@ -575,6 +604,8 @@ if __name__ == "__main__":
     r.add_argument("--pure", action="store_true", help="no fermions")
     r.add_argument("--degree", type=int, default=6, help="degree of the polynomial of the hopping matrix")
     r.add_argument("--maps", action="store_true", help="add gauge-equivariant maps of the links")
+    r.add_argument("--map-layers", type=int, default=1, help="with --maps, number of layers")
+    r.add_argument("--map-width", type=int, default=4, help="with --maps, channels of the network; 0 for constants")
     r.add_argument("--backflow", action="store_true", help="orbitals that depend on the occupations")
     r.add_argument("--backflow-steps", type=int, default=450)
     r.add_argument(

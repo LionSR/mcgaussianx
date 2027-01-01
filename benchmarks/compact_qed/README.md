@@ -1,6 +1,6 @@
 # Compact QED in 2+1 dimensions
 
-Variational Monte Carlo for U(1) gauge fields and staggered fermions after Bender, Emonts and Cirac ([arXiv:2304.05916](https://arxiv.org/abs/2304.05916), Figs. 6 and 7 and the study at finite density), on the 8×8 torus with `mcgaussianx.gauge`.
+Variational Monte Carlo for U(1) gauge fields and staggered fermions after Bender, Emonts and Cirac ([arXiv:2304.05916v1](https://arxiv.org/abs/2304.05916v1)) with `mcgaussianx.gauge`. It follows the [reproduction protocol](https://sirui-lu.com/gaussianx/benchmarks/protocol/) of gaussianx.
 
 $$
 H=\frac{g^2}{2}\sum_\ell E_\ell^2+g_\mathrm{mag}\sum_p(1-\cos\theta_p)-t\sum_{\ell\alpha}(\psi^\dagger_\alpha e^{i\theta}\psi_\alpha+\mathrm{h.c.})
@@ -8,9 +8,85 @@ $$
 
 ![Energies without fermions, and flux with two species](figure.webp)
 
+## Scope
+
+The list was written on 2027-01-01. The runs for Figs. 5, 6 and 9 are older than it, and those for Figs. 7 and 8 are newer.
+
+| Target in version 1 | What the authors calculate | Here |
+|---|---|---|
+| Fig. 3 | violation of Gauss's law at random parameters, 12×12 | not repeated as a figure: a test checks that the terms of the energy do not change under gauge transformations |
+| Fig. 4 | the flux at $g^2=0$, which is $\pi$ | excluded: the exact limit, which this ansatz contains |
+| Fig. 5 | energy without fermions, 8×8, 39 values of $g^2$ | compared: all values |
+| Fig. 6 | $\langle\cos\theta_p\rangle$ with two species, $L=8$ to 16 | compared: all five sizes at the 17 values of $g^2>0$ |
+| Fig. 7 | correlation ratio $r_\mathrm{AFM}$, $L=8$ to 16, and its crossings | compared: all five sizes at the 17 values of $g^2>0$. The published values do not follow from the definition in the paper for the state that we use, and the reason is **open** |
+| Fig. 7, right | critical coupling 0.15(2) from the crossings | compared for the crossings; we do not extrapolate |
+| Fig. 8 | spin correlations on 16×16 at $g^2=0.1$ and 0.85 | compared: both values |
+| Fig. 9 | energies at finite chemical potential, 8×8 | partial: five values of $\mu$ for each of two masses, and an inferred mass |
+| Fig. 10 | acceptance of their moves | excluded: a property of their sampler |
+
+The reproduction is **partial**. No panel counts as matched, since the states differ in two points:
+
+- **Reference state.** The unitary of the paper acts on a strong-coupling state. For two species at half filling its appendix takes a non-Gaussian one, from spin-wave theory for the Heisenberg model, while its main text assumes a Gaussian state "for simplicity of the discussion". Ours is the Néel state.
+- **Orbitals.** The paper has parameters for pairs of levels of the hopping matrix. We take a polynomial of degree 6 of this matrix.
+
+Figs. 1 and 2 have no data. Determinantal Monte Carlo is shown in the paper for comparison and is not repeated.
+
+Rules for Figs. 7 and 8:
+
+1. The state has no network, as in the paper, and the polynomial of the orbitals has degree 6. Published values come from the vector graphics in the arXiv source (`published_spins.csv`). The error bars of Fig. 7 are at most 0.0003 on the left, and those of the crossings are in the table below.
+2. The published $g^2$ is half of ours, as inferred below from Fig. 6. Fig. 7 tests this independently: on 8×8 we also compute the same numerical values of $g^2$ without the factor and report which agrees better.
+3. We give signed differences, ours minus published, with the jackknife error over the chains. R-hat of the flux and energy must be below 1.01 and the rest is marked. The older runs for Figs. 5, 6 and 9 had no such rule. Their R-hat is below 1.025, and above 1.01 in 17 of them (`data/results.csv`).
+4. The normalization of the correlations in Fig. 8 is not stated beyond Eq. (37). If one common factor is needed, it is reported as a fit.
+5. Crossings come from linear interpolation between the values of $g^2$, for our and the published curves in the same way.
+
+## Spin correlations with two species, $g_\mathrm{mag}=1/g^2$
+
+![Figs. 7 and 8 of the paper with our values](spins.webp)
+
+Solid lines and crosses are ours and open symbols are published. The crosses at $g^2=0$ are exact. [`data/spins.csv`](data/spins.csv), [`data/crossings.csv`](data/crossings.csv) and [`data/decay.csv`](data/decay.csv) have all values, made by `spins.py`.
+
+**Fig. 6, all sizes.** Our flux is lower than the published one by 0.002 to 0.020 at every size and coupling, many times our errors ([`data/flux.csv`](data/flux.csv)).
+
+**Fig. 8 has the same shape, with differences up to 16%.** On 16×16, along an axis:
+
+- At $g^2=0.1$ the full correlations differ by at most 3% and the connected ones by 7% up to $r=3$. At $r=5$ and 7, where they are below $10^{-3}$, the differences reach 16%.
+- At 0.85 the connected part agrees within 13%, and the plateau of the full part is 0.0317 here and 0.0353 in the paper.
+- Full minus connected at $g^2=0.1$ is $5.4\times10^{-5}$ at every distance here. In the paper it falls from $1.1\times10^{-3}$ at $r=1$ to $1.0\times10^{-4}$ at $r=7$.
+
+**Fig. 7 does not agree.** The published ratio is lower than ours by 0.002 to 0.10, mostly far more than both errors.
+
+- **At $g^2=0$ the fermions of our state are free**, in the flux $\pi$ and with the boundary of lowest energy. Wick's theorem then gives the ratio of Eqs. (37) and (38), and the published one is a third lower:
+
+| $L$ | 8 | 10 | 12 | 14 | 16 |
+|---|---|---|---|---|---|
+| exact for free fermions, $g^2=0$ | 0.0998 | 0.0713 | 0.0537 | 0.0420 | 0.0338 |
+| ours, $g^2=0.05$ of the paper | 0.1062 | 0.0767 | 0.0584 | 0.0461 | 0.0375 |
+| published, $g^2=0$ | 0.0666 | 0.0477 | 0.0365 | 0.0295 | 0.0242 |
+| free fermions, equal sites counted twice | 0.0666 | 0.0475 | 0.0358 | 0.0280 | 0.0226 |
+
+- **The reason is open.** Two candidates:
+  - *The term of equal sites in Eq. (37) is counted twice.* This gives the published values at $g^2=0$ for $L=8$ and 10, but is 7% too low for 16, and up to 0.06 too low between 0.2 and 0.5.
+  - *The reference state from spin waves.* It is not Gaussian, so the fermions need not be free at $g^2=0$. We did not test it. Free fermions have the lowest energy there, so a state with the published ratio would have a higher one.
+- **A rough test with Fig. 8.** Our connected part together with the published rest gives 0.053 to 0.055 for $L=16$ at $g^2=0.1$ and 0.866 at 0.85. We find 0.045 and 0.854, and Fig. 7 has 0.037 and 0.787. It is a mixture of both calculations and not a value of the paper.
+
+These tests were made after the results were known. [`data/checks.csv`](data/checks.csv) has their numbers.
+
+**Crossings**, in the published units:
+
+| sizes | 8, 10 | 10, 12 | 12, 14 | 14, 16 |
+|---|---|---|---|---|
+| ours | 0.2952(7) | 0.2346(5) | 0.1970(7) | 0.1587(4) |
+| published | 0.286(20) | 0.211(9) | 0.210(16) | 0.200(14) |
+
+The first and third agree within the published errors, and the others differ by 2.6 and 2.9 of them. The published crossings change little beyond $L=10$ and give the critical coupling 0.15(2). Ours fall with every size, below 0.16 already at the last pair. Four sizes are too few to extrapolate, and the error of the state is unknown for this quantity.
+
+**The factor of two in $g^2$.** With Eq. (38) as it stands, one factor for all sizes fits best at 1.76, with a root mean square difference of 0.017. With the equal-site term twice it is 2.11 and 0.016. Without a factor the difference is 0.22 or more. This supports the factor two of Fig. 6 but does not fix it independently. Fig. 8 was compared only with this factor.
+
+**Convergence and cost.** All 94 runs have R-hat below 1.005. The points took 1 to 20 minutes each on one A100 in double precision, 13 GPU hours in total. The first six runs had wrong errors and were repeated with the same seeds. The older runs took 0.6 GPU hours without fermions, 9.7 with two species and 1.6 at finite density.
+
 ## Without fermions, $g_\mathrm{mag}=1/g^2$
 
-- Our energies agree with the published ones within 1.1% at all 39 couplings. Above $g^2=2$ they equal those of the complex periodic Gaussian states of [arXiv:2006.10038](https://arxiv.org/abs/2006.10038), the other data set of Fig. 6, within 0.03%.
+- Our energies agree with the published ones within 1.1% at all 39 couplings. Above $g^2=2$ they equal those of the complex periodic Gaussian states of [arXiv:2006.10038](https://arxiv.org/abs/2006.10038), the other data set of Fig. 5, within 0.03%.
 - At $g^2=0.4$ to 0.6 our energies are 0.1% to 0.3% above the published ones, more than the errors. For some couplings above 2.3 the published points lie up to 0.3% below second-order perturbation theory in $1/g^4$, which ours follow, so their own error is of this size.
 - Between $g^2=0.7$ and 1.4 our energies are lower than both published variational energies, by at least 1.0% at $g^2=0.8$.
 - With equivariant maps of the links in $\Psi_G$ (`--maps`, not in the paper) the energies at the six computed couplings are the lowest of all. The variance of the local energy falls by a factor of 4.5 to 16.
@@ -37,7 +113,7 @@ Values of $\langle\cos\theta_p\rangle$ on 8×8:
 
 ### Exact results on 2×2
 
-Two species on the 2×2 torus, by exact diagonalization in the electric basis with $|E_\ell|\le5$ ($g^2=0.3$) and $\le4$ ($g^2=1$). The last unit of the cutoff changed the energies by about 0.001, and one more changes them by less than 0.0001.
+Two species on the 2×2 torus, by exact diagonalization in the electric basis (an independent audit repeated it with its own program, and neither program is stored here) with $|E_\ell|\le5$ ($g^2=0.3$) and $\le4$ ($g^2=1$). The last unit of the cutoff changed the energies by about 0.001, and one more changes them by less than 0.0001.
 
 | $g^2$ | state | energy | $\langle\cos\theta_p\rangle$ |
 |---|---|---|---|
@@ -81,7 +157,7 @@ The paper adds $-\frac\mu2(N_1-N_2)$ for one fermion per site and compares the e
 
 Lowest energy at every $\mu$, with the mean of two seeds for the mixed states. Statistical errors are at most 0.015.
 
-| $m$ | $\mu$ | mean $\Delta N$, mixed | energy, mixed | energy, fixed number | energy, published |
+| $m$ | $\mu$ | mean $\Delta N$, mixed | energy, mixed | energy, fixed number | energy, published, minus $64m$ |
 |---|---|---|---|---|---|
 | 0 | 0.5 | 0.68 | −208.04 | −207.97 | −207.55 |
 | 0 | 1 | 1.86 | −208.36 | −207.97 | −208.05 |
@@ -96,7 +172,7 @@ Lowest energy at every $\mu$, with the mean of two seeds for the mixed states. S
 
 At $m=0$ and $\mu=2.5$ the mean of the mixed state is beyond the largest published $\Delta N=8$.
 
-The transitions between two values of $\Delta N$ do not depend on a constant in the energy. For the mixed states the table has the $\mu$ at which the mean of $\Delta N$ is half way, from linear interpolation:
+The rows with $m=0.5$ are compared with $m=1$ of the paper, see below. The transitions between two values of $\Delta N$ do not depend on a constant in the energy. Each is the crossing of two neighbouring sectors. For fixed number at $m=0.5$ the last two are in the wrong order, so $\Delta N=6$ is never the lowest there. For the mixed states the table has the $\mu$ at which the mean of $\Delta N$ is half way, from linear interpolation:
 
 | $m$ | state | 0 → 2 | 2 → 4 | 4 → 6 | 6 → 8 |
 |---|---|---|---|---|---|
@@ -110,7 +186,7 @@ The transitions between two values of $\Delta N$ do not depend on a constant in 
 - **The published states do not seem to conserve $\Delta N$.** The figure shows $E_0-\mu\Delta N/2$ against $\mu$ for every sector. The slopes of its lines give $\Delta N=2.000$, 4.016, 5.989, 8.006 at $m=0$ and 2.000, 4.000, 5.996, 8.014 in the massive case, with an error of the reading of about 0.0002. A state of fixed number gives integers, so these look like measured means. The appendix of the paper allows parameters that mix the species, but its text treats $\Delta N$ as a conserved number. That only the mean is fixed is our inference.
 - **Energies at $m=0$.** The mixed states lie 0.3 to 0.6 below the published energies at every $\mu$, similar to the 0.5 at $\Delta N=0$. Our states of fixed number lie above the published ones for $\Delta N\ge2$, by up to 1.9 at $\Delta N=8$. They are not the best states of fixed number: the extra fermions start on at most four chosen sites, which breaks the translation symmetry.
 - **Transitions.** The last two of the mixed states agree with the published ones within 0.1 for both masses. The values depend on the interpolation between five values of $\mu$.
-- **Not explained.** The first two transitions differ by 0.2 to 0.5. At $m=0.5$ and $\mu\le1$ the published energies are 0.3 to 0.4 below ours.
+- **Not explained.** The first two transitions differ by 0.2 to 0.54. At $m=0.5$ and $\mu\le1$ the published energies are 0.3 to 0.4 below ours.
 - **Mass and constant.** The paper states $m=1$ for its massive case. We compare it with $m=0.5$ and subtract 32 from the published energies, half the number of sites. With $m=1$ in the Hamiltonian above, the first transition of our states of fixed number is at 2.5, far from the published 1.59; these runs are not part of this folder. This is also our inference, and the difference of the energies at small $\mu$ may mean that it is incomplete.
 
 ## Limits
@@ -119,6 +195,10 @@ The transitions between two values of $\Delta N$ do not depend on a constant in 
 - Networks can also create a second maximum of $|\Psi_G|^2$ that the training chains never visit. All points with maps were therefore sampled again with half of the chains started at random configurations (`mixed_start` in `results.csv`), and R-hat stays below 1.03.
 - Without maps, half of the chains start at random for $g^2\ge0.4$. Below that all start at the ordered configuration, because random starts can get stuck there. R-hat cannot show missed sectors of the flux at these couplings.
 - One random seed per point, except where noted.
+
+## Audit
+
+An independent agent checked this record before the merge and wrote neither the code nor the text. It read all figures again with its own program and found the same published values, calculated the free fermions and the exact 2×2 energies independently, and recomputed the tables. It found the other reference state and orbitals, a wrong number in the test with Fig. 8, the missing error bars and the unread sizes of Fig. 6. The text above contains the corrections. It did not repeat a run on a GPU.
 
 ## Commands
 
@@ -133,9 +213,11 @@ python compact_qed.py run two_flavors --g2 1.0 --backflow --smaller 4 --steps 90
 python compact_qed.py run finite_density --g2 0.4 --draws 32 --mu 1.5         # species mixed, about 220 s
 python compact_qed.py run finite_density --g2 0.4 --draws 32 --imbalance 4    # fixed number
 python compact_qed.py collect data
+python compact_qed.py run two_flavors --L 16 --g2 1.7 --draws 32 --spins --out data/spins    # for spins.py
+python spins.py
 python plot.py data figure.pdf
 ```
 
 `--smaller L` optimizes the network on an $L\times L$ lattice first, and `--single` minimizes the backflow in single precision. The stored runs are older than `--single` and use double precision.
 
-`published.csv` holds the numbers read from the vector graphics of the two papers, and `published_density.csv` those at finite density after the changes described above. `data/density.csv` has the comparison at finite density. `data/results.csv` has every other completed run, including error bars, R-hat and the variance of the local energy.
+`published.csv` holds the numbers read from the vector graphics of the two papers, `published_spins.csv` those of Figs. 7 and 8 and of Fig. 6 from $L=10$ on, and `published_density.csv` those at finite density as they are in the figure. `compact_qed.py collect` applies the shift and the mass described above. `data/density.csv` has the comparison at finite density. `data/results.csv` has every other completed run, including error bars, R-hat and the variance of the local energy.

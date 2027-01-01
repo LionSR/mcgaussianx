@@ -12,6 +12,7 @@ import pytest
 import scipy.sparse as sp
 from gaussianx.geometry import forward_laplacian
 from gaussianx.operator.local import Kinetic
+from gaussianx.vqs.conditional import Amplitude
 from scipy.sparse.linalg import eigsh
 
 import mcgaussianx as mc
@@ -21,12 +22,17 @@ from mcgaussianx.gauge import (
     U1,
     GaugeLattice,
     GaugeMatter,
+    GaussianPEPS,
     KogutSusskind,
+    PEPSSweep,
     Smearing,
     color_charge,
+    laplacian,
+    link_moves,
     mesons,
     one_body,
     rotate,
+    spin_correlations,
     structure_factor,
     twist,
 )
@@ -185,7 +191,7 @@ def test_su2_gauge_invariance_on_a_torus(shape):
 @pytest.mark.parametrize("group", [U1(), SU2(), SU3()], ids=["U1", "SU2", "SU3"])
 def test_smeared_links_keep_the_gauge_symmetry(group, shape):
     lattice = GaugeLattice(shape, group=group, staggered=group == SU3())
-    matter = GaugeMatter(lattice, ((1, 2, 5, 6),), degree=3, backflow=Smearing(2, 3), dressing=Smearing(1, 2))
+    matter = GaugeMatter(lattice, ((1, 2, 5, 6),), degree=3, backflow=Smearing(2, 3), dressing=Smearing(1, 0))
     state = matter.state(hopping=0.6, flux=0.3, key=jax.random.key(1))
     leaves, tree = jax.tree.flatten(state)
     keys = jax.random.split(jax.random.key(2), len(leaves))
@@ -415,3 +421,57 @@ def test_orbitals_and_determinant_with_fewer_operations():
     for _ in range(3):
         np.testing.assert_allclose(new(0.3), exact(0.3), rtol=1e-10)
         new, exact = jax.grad(new), jax.grad(exact)
+
+
+def test_wilson_loops():
+    """Loops 1x1 are the plaquettes, all loops are gauge invariant, and links in the center have known loops."""
+    lattice = GaugeLattice((4, 4, 2), group=SU2())
+    theta = lattice.random(jax.random.key(0))
+    np.testing.assert_allclose(lattice.wilson_loops(theta, 1, 1).ravel(), lattice.plaquette_traces(theta), atol=1e-12)
+    g = SU2().random(jax.random.key(1), (lattice.n_sites,))
+    x, y = lattice.links.T
+    turned = SU2().multiply(SU2().multiply(g[x], theta), SU2().inverse(g[y]))
+    np.testing.assert_allclose(lattice.wilson_loops(turned, 1, 2), lattice.wilson_loops(theta, 1, 2), atol=1e-12)
+    flux = lattice.uniform(-1)
+    np.testing.assert_allclose(lattice.wilson_loops(flux, 1, 1), -1, atol=1e-12)
+    np.testing.assert_allclose(lattice.wilson_loops(flux, 1, 2), 1, atol=1e-12)
+
+
+def test_spin_correlations():
+    """A Neel state, and two species in the same orbitals, which form a singlet for every configuration of the links."""
+    lattice = GaugeLattice((4, 4))
+    odd, even = (tuple(int(x) for x in np.flatnonzero(lattice.signs == s)) for s in (-1, 1))
+    theta = lattice.random(jax.random.key(0))
+    neel = spin_correlations(one_body(GaugeMatter(lattice, (odd, even), 3).state(hopping=0.0), theta))
+    np.testing.assert_allclose(neel, np.outer(lattice.signs, lattice.signs) / 2 + np.eye(16), atol=1e-12)
+    singlet = spin_correlations(one_body(GaugeMatter(lattice, (odd, odd), 3).state(hopping=1.0), theta))
+    assert abs(singlet[0, 1]) > 1e-3
+    np.testing.assert_allclose(singlet.sum(1), 0, atol=1e-12)
+
+
+@pytest.mark.parametrize("group", [U1(), SU2()], ids=["U1", "SU2"])
+def test_gaussian_peps(group):
+    """The determinant is gauge invariant, and the low-rank derivatives and sweeps agree with the whole one."""
+    lattice = GaugeLattice((2, 4), group=group)
+    peps = GaussianPEPS(lattice, copies=2)
+    state = peps.state(key=jax.random.key(0))
+    links, g = lattice.random(jax.random.key(1)), group.random(jax.random.key(2), (lattice.n_sites,))
+    x, y = lattice.links.T
+    turned = group.multiply(group.multiply(g[x], links), group.inverse(g[y]))
+    value = state.log_probability(links)
+    np.testing.assert_allclose(state.log_probability(turned), value, atol=1e-10)
+    # Not a bound method of the PEPS, so that `laplacian` differentiates the whole determinant.
+    general = Amplitude(state.params, lambda params, theta: peps.log_psi(params, theta))
+    np.testing.assert_allclose(laplacian(state, links, lattice), laplacian(general, links, lattice), rtol=1e-9)
+    sweep = PEPSSweep(link_moves(lattice)[0], 2)
+    moved, log_p, rate = sweep.advance(state, jnp.asarray(0.5), links, value, jax.random.key(3))
+    assert rate > 0
+    np.testing.assert_allclose(log_p, state.log_probability(moved), atol=1e-9)
+
+
+def test_gaussian_peps_prefers_no_flux():
+    """The first state is more likely with all plaquettes at 1 than at -1."""
+    lattice = GaugeLattice((4, 4))
+    state = GaussianPEPS(lattice).state(0.3)
+    ordered, flux = (state.log_probability(lattice.uniform(sign)) for sign in (1, -1))
+    assert ordered > flux

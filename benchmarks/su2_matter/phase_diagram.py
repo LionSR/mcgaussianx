@@ -203,7 +203,7 @@ if __name__ == "__main__":
     for call in (line, flux, static):
         p = commands.add_parser(call.__name__, help=call.__doc__.splitlines()[0])
         p.set_defaults(call=call, dimension=2, pure=False, colors=2, baryons=0, fermion_electric=1.0)
-        p.set_defaults(smaller=0, shift=0.0, degree=6, thin=5)
+        p.set_defaults(smaller=0, shift=0.0, degree=6, thin=5, map_layers=1, map_width=4)
         p.add_argument("--L", type=int, default=4)
         p.add_argument("--t", type=float, default=1.0)
         p.add_argument("--mass", type=float, default=0.5)

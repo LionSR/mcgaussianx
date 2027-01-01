@@ -13,6 +13,7 @@ from jax import Array
 from .lattice import GaugeLattice
 from .maps import Identity
 from .matter import GaugeState, chebyshev, orthonormalizer
+from .peps import peps_of
 
 __all__ = ["laplacian"]
 
@@ -22,6 +23,7 @@ def laplacian(state: Amplitude | GaugeState | Between, theta: Array, lattice: Ga
 
     The displacements $s$ of the links along the group, `group.displace`, start at $y(0)=\theta$. The bra $\Psi'$
     is the state itself, or that of a `Between`. An `Amplitude` is a function of the links without fermions.
+    That of a `GaussianPEPS` has its own derivatives of low rank.
 
     $F(y)$ are the orbitals of `GaugeMatter.frames`. The orbitals $\tilde W(y)=F(y)R$ keep the normalization $R$ of
     $y=\theta$, where $\tilde W=W$ is orthonormal, and $W'$ are the orbitals of the bra. The logarithm of the overlap is
@@ -36,8 +38,12 @@ def laplacian(state: Amplitude | GaugeState | Between, theta: Array, lattice: Ga
     shape = lattice.n_links, group.dimension
     size = shape[0] * shape[1]
     links = ket if isinstance(ket, Amplitude) else ket.control
-    loops = lambda s: links.log_psi(links.params, group.displace(theta, s.reshape(shape)))
-    _, first, second = forward_laplacian(loops, jnp.zeros(size, theta.dtype), jnp.ones(size, theta.dtype))
+    peps = peps_of(links)
+    if peps is not None:
+        first, second = peps.derivatives(links.params, theta)
+    else:
+        loops = lambda s: links.log_psi(links.params, group.displace(theta, s.reshape(shape)))
+        _, first, second = forward_laplacian(loops, jnp.zeros(size, theta.dtype), jnp.ones(size, theta.dtype))
     if not isinstance(ket, Amplitude):
         # Without a map, one link changes one block of the hopping matrix, and the derivatives have low rank.
         fermions = _local if isinstance(ket.matter.backflow, Identity) else _dense

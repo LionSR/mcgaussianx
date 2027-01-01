@@ -25,6 +25,7 @@ SETTINGS = {"L": 2, "colors": 3, "t": 1.0, "baryons": 0, "moving": False, "degre
 SETTINGS |= {"backflow_steps": 450, "width": 16, "single": True, "charges": [], "determinants": 4, "string": False}
 SETTINGS |= {"smaller": 0, "large_steps": 150, "refresh": 0, "steps": 200, "chains": 512, "warmup": 200, "chunk": 128}
 SETTINGS |= {"fermion_electric": 1.0, "momentum": 0.0, "shift": 0.0, "dimension": 2, "pure": False, "hops": 0}
+SETTINGS |= {"map_layers": 1, "map_width": 4}
 
 
 def solve(args):

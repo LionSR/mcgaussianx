@@ -1,12 +1,14 @@
-r"""Ground states of compact QED without fermions with periodic Gaussian states, arXiv:2006.10038, Figs. 1 to 7.
+r"""Ground states of compact QED without fermions with periodic Gaussian states, arXiv:2006.10038, Figs. 1 to 7, Tables I and II.
 
 python ground_states.py plaquette            # one plaquette against the Mathieu function
 python ground_states.py lattice --g2 0.5     # energies of three sizes, static potential on 8x8, Wilson loops
 python ground_states.py collect <directory>  # thermodynamic limit and string tension of every seed
+python ground_states.py parameters <directory>  # parameters of single states against Tables I and II
 python ground_states.py published <directory>  # read the points of the paper from its arXiv source
 """
 
 import argparse
+import re
 from pathlib import Path
 
 import jax
@@ -17,7 +19,7 @@ from quenches import configurations, ground_state, read_page, string, tick_axis
 from scipy.optimize import minimize_scalar
 from scipy.special import mathieu_a
 
-from mcgaussianx.gauge import Windings, log_wilson_loop
+from mcgaussianx.gauge import PlaquetteModes, Windings, log_wilson_loop
 
 HERE = Path(__file__).parent
 
@@ -85,12 +87,21 @@ def lattice(args) -> None:
 
 
 def collect(args) -> None:
-    """Fit e(L) = e + a / L^2, V(d) = sigma d + b V_C(d) and ln W = c - sigma a b - 2 p (a + b)."""
+    """Fit e(L) = e + a / L^2, V(d) = sigma d + b V_C(d) and ln W = c - sigma a b - 2 p (a + b).
+
+    The input is the folder of single runs, or one with `lattice.csv`, which holds all of them.
+    """
     coulomb = np.array([np.sum(string(8, d)[1] ** 2) for d in range(1, 5)])  # V_Coul = 2 E_C / g^2 at d = 1..4
     everything, out = [], []
-    for path in args.data.glob("lattice_*_s*.csv"):
-        rows, seed = ex.read_rows(path), int(path.stem.split("_s")[1])
-        g2 = float(rows[0]["g2"])
+    runs = {}
+    if (args.data / "lattice.csv").exists():
+        for r in ex.read_rows(args.data / "lattice.csv"):
+            runs.setdefault((float(r["g2"]), int(r.pop("seed"))), []).append(r)
+    else:
+        for path in args.data.glob("lattice_*_s*.csv"):
+            rows = ex.read_rows(path)
+            runs[float(rows[0]["g2"]), int(path.stem.split("_s")[1])] = rows
+    for (g2, seed), rows in runs.items():
         everything += [[g2, seed, *list(r.values())[1:]] for r in rows]
         E = {(int(r["L"]), int(r["a"])): float(r["value"]) for r in rows if r["quantity"] == "energy"}
         L = np.array(sizes(g2))
@@ -123,15 +134,51 @@ def weak_coupling(points: list[tuple[float, float]], label: str) -> None:
     print(f"{label}: c = {np.exp(c):.2f}, nu = {-nu:.4f}; the paper states 23.53 and 0.318")
 
 
+def parameters(args) -> None:
+    """Write `parameters.csv`: the parameters of the 8x8 states at g^2 = 1.1 and 1.2, next to Tables I and II."""
+    grid = PlaquetteModes((8, 8)).grid
+    table = {
+        tuple(r[k] for k in ("g2", "k1", "k2")): float(r["value"]) for r in ex.read_rows(HERE / "published_tables.csv")
+    }
+    rows = []
+    for path in sorted(args.data.glob("states_*_s*.csv")):
+        seed = int(path.stem.split("_s")[1])
+        state = [r for r in ex.read_rows(path) if (r["L"], r["distance"]) == ("8", "0")]
+        g2 = f"{float(state[0]['g2']):g}"
+        gamma = np.asarray(grid(jnp.array([float(r["gamma"]) for r in state])))
+        ours = {k: gamma[k] for k in np.ndindex(8, 8) if (g2, *map(str, k)) in table}
+        if not ours:  # the tables have two couplings only
+            continue
+        rows += [[g2, seed, *k, f"{v:.5f}", table[g2, *map(str, k)]] for k, v in ours.items()]
+        ratio = np.array([v / table[g2, *map(str, k)] - 1 for k, v in ours.items()])
+        print(
+            f"g2 {g2} seed {seed}: mean {ratio.mean():+.4f}, rms {np.sqrt(np.mean(ratio**2)):.4f}, {ratio[np.argmax(abs(ratio))]:+.4f}"
+        )
+    ex.write_rows(args.out / "parameters.csv", rows, ["g2", "seed", "k1", "k2", "gamma", "published"])
+
+
+def published_tables(source: Path) -> None:
+    """Write `published_tables.csv` with the parameters of Tables I and II."""
+    rows, g2 = [], None
+    for line in "".join(p.read_text(errors="replace") for p in sorted(source.glob("*.tex"))).splitlines():
+        if caption := re.search(r"Variational parameters .* at \$g\^2=([\d.]+)\$", line):
+            g2 = caption[1]
+        cells = [c.strip() for c in line.replace("\\\\", "").split("&")]
+        if g2 and len(cells) == 9 and cells[0].isdigit():
+            rows += [[g2, cells[0], k, v] for k, v in enumerate(cells[1:]) if v]
+    ex.write_rows(HERE / "published_tables.csv", rows, ["g2", "k1", "k2", "value"])
+
+
 def published(args) -> None:
     """Write `published_static.csv` with the points of the published figures, which are vector graphics."""
     import pdfplumber
 
+    published_tables(args.data)
     rows = []
     for name in ("energy_scan_thermo", "string_tension", "potential_fit_2.00"):
         page = pdfplumber.open(args.data / f"{name}.pdf").pages[0]
         frame = next(r for r in page.rects if r["x0"] > 5 and r["width"] > 100)
-        words, across, along = read_page(page)
+        words, across, along = read_page(page, [frame])
         words = [(float(t), x, y) for t, x, y in words if t.replace(".", "", 1).isdigit()]
         # The labels only say which tick is which; the tick marks give the positions.
         below = [(x, v) for v, x, y in words if y > frame["bottom"] + 3 and x > 33]
@@ -155,13 +202,13 @@ def published(args) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(required=True)
-    for f in (plaquette, lattice, collect, published):
+    for f in (plaquette, lattice, collect, parameters, published):
         c = commands.add_parser(f.__name__)
         if f is lattice:
             c.add_argument("--g2", type=float, required=True)
             c.add_argument("--size", type=int, default=131072)
             c.add_argument("--seed", type=int, default=0)
-        if f in (collect, published):
+        if f in (collect, parameters, published):
             c.add_argument("data", type=Path)
         c.add_argument("--out", type=Path, default=HERE / "data")
         c.set_defaults(call=f)
