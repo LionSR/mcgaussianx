@@ -52,7 +52,8 @@ def test_falicov_kimball_ring_against_all_ion_configurations(local):
     fields = jnp.asarray(list(itertools.product((0.0, 1.0), repeat=6)))
     block = mc.Block(mc.flip((0, 1)), repeat=6)
     if local:
-        state, block = state.with_contour(6.0), mc.LocalSweep(mc.flip((0, 1)), np.arange(6)[:, None], delay=4)
+        state = state.with_contour(6.0)
+        block = mc.LocalSweep(mc.flip((0, 1)), np.arange(6)[:, None], delay=(4, 2), repeat=2)
     sampler = mc.Metropolis([block])
     chains = sampler.init(jax.random.key(0), state, jnp.tile(fields[21], (64, 1)))
     chains = sampler.warmup(state, chains, 50)
@@ -92,7 +93,7 @@ def test_low_rank_and_direct_updates_agree_for_continuous_fields(kind):
         sites, move = np.arange(6).reshape(3, 2), mc.sphere(1.0)
     state = mc.ClassicalField(jnp.asarray(3.0), jnp.asarray(0.2), params, hopping).with_contour(6.0)
     results = []
-    for block in (mc.Block(move, repeat=len(start)), mc.LocalSweep(move, sites, delay=3)):
+    for block in (mc.Block(move, repeat=len(start)), mc.LocalSweep(move, sites, delay=(3,))):
         sampler = mc.Metropolis([block])
         chains = sampler.init(jax.random.key(1), state, jnp.tile(start, (128,) + (1,) * start.ndim))
         chains = sampler.warmup(state, chains, 60)
