@@ -149,15 +149,18 @@ The orbitals are a polynomial of the covariant hopping matrix applied to the str
 
 ## Local updates without diagonalization
 
-`LocalSweep` obtains the change of the fermion determinant from a contour integral of the Green's function and updates that function by low-rank matrices. A sweep over $N$ sites costs $O(N^3)$ instead of $O(N^4)$. [`benchmarks/local_sweep/timing.py`](benchmarks/local_sweep/timing.py) compares it with one diagonalization per proposal. Milliseconds per sweep and chain on one A100 in single precision, with 64 / 512 chains and `delay=16`:
+`LocalSweep` obtains the change of the fermion determinant from a contour integral of the Green's function and updates that function by low-rank matrices. A sweep over $N$ sites costs $O(N^3)$ instead of $O(N^4)$. [`benchmarks/local_sweep/timing.py`](benchmarks/local_sweep/timing.py) compares it with one diagonalization per proposal. Milliseconds per sweep and chain on one A100 for 64 / 256 chains, with eight sweeps per matrix inversion:
 
-| Lattice | `LocalSweep` | one diagonalization per proposal |
-|---|---|---|
-| 8×8 | 0.12 / 0.09 | 0.66 / 0.27 |
-| 12×12 | 0.52 / 0.45 | 7.51 / 4.81 |
-| 16×16 | 1.70 / 1.55 | not run / not run |
+| Lattice | Precision | `LocalSweep` | one diagonalization per proposal |
+|---|---|---|---|
+| 8×8 | single | 0.17 / 0.07 | 1.05 / 0.40 |
+| 8×8 | double | 0.20 / 0.10 | 1.19 / 0.54 |
+| 12×12 | single | 0.38 / 0.26 | 7.8 / 5.4 |
+| 12×12 | double | 0.55 / 0.44 | 22 / 11 |
+| 16×16 | single | 0.76 / 0.61 | not run |
+| 16×16 | double | 1.26 / 1.15 | not run |
 
-`Chains.drift` is the rounding error accumulated by these updates. A `RuntimeWarning` appears if it is so large that the weights must have been wrong, for instance because a level left the contour.
+`Chains.drift` is the rounding error of the logarithm of the weight that these updates accumulate. After the 64 sweeps of this comparison it is at most 1.5·10⁻³ in single and 2.4·10⁻⁵ in double precision. A `RuntimeWarning` appears if it is so large that the weights must have been wrong, for instance because a level left the contour.
 
 ## Examples and benchmarks
 

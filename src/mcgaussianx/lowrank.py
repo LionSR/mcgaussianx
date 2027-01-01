@@ -15,6 +15,7 @@ $O(N^3)$ instead of $O(N^4)$, and consists of matrix products.
 """
 
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, NamedTuple
 
 import jax
@@ -24,6 +25,7 @@ from jax import Array
 from scipy.special import ellipj, ellipkm1
 
 from .moves import Move
+from .sampling import CHAINS
 
 __all__ = ["Contour", "LocalSweep", "contour"]
 
@@ -129,6 +131,42 @@ def _log_det_and_solve(g: Array, delta: Array) -> tuple[Array, Array]:
     return log_det, (Q * d) @ rows[:, :, len(d) :]
 
 
+def _product(G: Array, columns: Array, middle: Array, rows: Array, accepted: Array) -> Array:
+    """`G + columns @ middle @ rows`, with the arguments of `_short_product`."""
+    return G + (columns @ middle) @ rows
+
+
+def _short_product(G: Array, columns: Array, middle: Array, rows: Array, accepted: Array) -> Array:
+    """`G + columns @ middle @ rows`, where the rejected proposals have zero rows and columns in `middle`.
+
+    The product runs over a quarter, a half or all of the proposals, depending on the largest number of accepted ones
+    in any chain of the batch.
+    """
+    proposals = len(accepted)
+    k = middle.shape[1] // proposals
+    order = jnp.argsort(~accepted)  # accepted proposals first
+
+    def product(size: int) -> Array:
+        kept = (order[:size, None] * k + jnp.arange(k)).ravel()
+        return _product(G, columns[:, :, kept], middle[:, kept][:, :, kept], rows[:, kept], accepted)
+
+    sizes = -(-proposals // 4), -(-proposals // 2), proposals
+    largest = jax.lax.pmax(jnp.sum(accepted), CHAINS)
+    return jax.lax.switch(jnp.searchsorted(jnp.array(sizes), largest), [partial(product, n) for n in sizes])
+
+
+def _delays(n: int, k: int) -> tuple[int, int]:
+    """Numbers of proposals between two updates that need the least memory traffic.
+
+    For a matrix of size `n`, proposals that change `k` sites, and the numbers b > a, a proposal reads and writes
+    4 (k a)^2 + 4 (k b)^2 / a + n^2 / b entries. The numbers are rounded to powers of two.
+    """
+    b = (n**2 / 8 * (k / 2) ** (1 / 3)) ** (3 / 7) / k
+    a = (b**2 / 2) ** (1 / 3)
+    b, a = (2 ** max(0, round(np.log2(m))) for m in (b, a))
+    return b, min(a, b)
+
+
 @dataclass(frozen=True, eq=False)
 class LocalSweep:
     r"""`repeat` sweeps of a field of a `ClassicalField`, with low-rank updates.
@@ -140,15 +178,20 @@ class LocalSweep:
     The leading axis of the field `on` counts its entries. A change of entry $e$ may alter $h(x)$
     only within rows and columns `sites[e]`, for instance one site for an ion, the two ends of a link, or
     both spin orbitals of a local moment. `move` is any move without gradient, applied to one entry. The
-    state must have a `contour`. After every `delay` entries $G$ is updated by one matrix product; it is
-    computed by matrix inversion at the start of every sweep.
+    state must have a `contour`.
+
+    Before the first of the `repeat` sweeps $G$ is computed by matrix inversion, which takes longer than a sweep. Its
+    rounding errors grow from sweep to sweep, see the `drift` of the chains. `delay` holds one or several decreasing
+    numbers, each a multiple of the next. After every `delay[0]` entries $G$ is updated by one matrix product. Until
+    then only its block for these entries is updated, in the same way after every `delay[1]` entries. By
+    default there are two numbers that fit the size of the matrix.
     """
 
     move: Move
     sites: Any
     on: str | None = None
     repeat: int = 1
-    delay: int = 16
+    delay: tuple[int, ...] | None = None
 
     def replace(self, x: Any, value: Any) -> Any:
         """The configuration `x` with a new value of the field."""
@@ -167,26 +210,37 @@ class LocalSweep:
         h = np.asarray(state.hopping(state.params, x))
         if np.max(np.abs(np.linalg.eigvalsh(h) - state.mu)) > state.contour.radius * (1 + 1e-5):
             raise ValueError("A level lies outside the contour. Pass a larger radius to with_contour.")
-        for entry in range(len(value)):
-            piece, _ = self.move.propose(jax.random.key(entry), value[entry : entry + 1], self.move.scale, None)
-            new = np.asarray(state.hopping(state.params, self.replace(x, value.at[entry].set(piece[0]))))
-            changed = np.argwhere(~np.isclose(new, h, rtol=0, atol=1e-6))
-            if not np.isin(changed, sites[entry]).all():
-                raise ValueError(f"Entry {entry} changes the Hamiltonian outside sites {sites[entry].tolist()}.")
+        local = np.asarray(self._changes_are_local(state, x))
+        if not local.all():
+            entry = local.argmin()
+            raise ValueError(f"Entry {entry} changes the Hamiltonian outside sites {sites[entry].tolist()}.")
+
+    @partial(jax.jit, static_argnames="self")
+    def _changes_are_local(self, state: Any, x: Any) -> Array:
+        """Whether one proposal for each entry changes the Hamiltonian only within its `sites`."""
+        value = x if self.on is None else x[self.on]
+        h = state.hopping(state.params, x)
+
+        def check(inputs):
+            entry, S = inputs
+            piece, _ = self.move.propose(jax.random.key(entry), value[entry][None], self.move.scale, None)
+            new = state.hopping(state.params, self.replace(x, value.at[entry].set(piece[0])))
+            return jnp.max(jnp.abs(new - h).at[S[:, None], S].set(0)) <= 1e-6
+
+        return jax.lax.map(check, (jnp.arange(len(value)), jnp.asarray(self.sites)))
 
     def advance(self, state: Any, scale: Array, x: Any, log_p: Array, key: Array):
-        """Sweep one chain; return the position, its log-probability and the acceptance."""
+        """Sweep one chain; return the position, its log-probability and the acceptance.
+
+        Call it under a `jax.vmap` over the chains with the axis name `CHAINS`, as `Metropolis` does.
+        """
         sites = jnp.asarray(self.sites)
-        n_entries, k = sites.shape
+        n_entries = len(sites)
         nodes = state.contour.nodes + state.mu
-        delay = min(self.delay, n_entries)
-        groups = -(-n_entries // delay)
-        # Indices from `n_entries` on fill up the last group. They are never active.
-        order = jnp.arange(groups * delay).reshape(groups, delay)
 
         def attempt(carry, inputs):
-            x, log_p, block = carry
-            slot, e, active, key = inputs
+            x, gain, G = carry
+            place, e, active, key = inputs
             S = sites[e]
             propose_key, accept_key = jax.random.split(key)
             value = x if self.on is None else x[self.on]
@@ -194,42 +248,60 @@ class LocalSweep:
             new = self.replace(x, value.at[e].set(piece[0]))
             delta = (state.hopping(state.params, new) - state.hopping(state.params, x))[S][:, S]
             delta = (delta + delta.conj().T) / 2
-            columns = jax.lax.dynamic_slice_in_dim(block, slot * k, k, 2)
-            rows = jax.lax.dynamic_slice_in_dim(block, slot * k, k, 1)
-            log_det, middle = _log_det_and_solve(jax.lax.dynamic_slice_in_dim(rows, slot * k, k, 2), delta)
+            columns, rows = G[:, :, place], G[:, place]
+            log_det, middle = _log_det_and_solve(rows[:, :, place], delta)
             fermions = state.species * jnp.sum((state.contour.weights * log_det).imag)
             field = state.beta * (state.potential(state.params, x) - state.potential(state.params, new))
             change = fermions + field
             accept = active & (-jax.random.exponential(accept_key, (), log_p.dtype) < change + correction)
-            block = block + jnp.where(accept, columns @ middle, 0) @ rows
+            G = G + jnp.where(accept, columns @ middle, 0) @ rows
             x = jax.tree.map(lambda a, b: jnp.where(accept, a, b), new, x)
-            return (x, jnp.where(accept, log_p + change, log_p), block), accept
+            return (x, jnp.where(accept, gain + change, gain), G), accept
 
-        def group(carry, inputs):
-            x, log_p, G = carry
-            entries, key = inputs
-            choice, key = jax.random.split(key)
-            active = (entries < n_entries) & jax.random.bernoulli(choice, 7 / 8, (delay,))
-            entries = entries % n_entries
-            # All changes of the group lie in the rows and columns B, so that G' = G + G[:, B] M G[B, :].
-            # The block [[G_BB, 1], [1, 0]] obeys the same update as G and turns its last corner into M.
-            B = sites[entries].ravel()
-            columns, rows = G[:, :, B], G[:, B, :]
-            b = len(B)
-            one = jnp.broadcast_to(jnp.eye(b, dtype=G.dtype), (len(G), b, b))
-            block = jnp.block([[columns[:, B], one], [one, jnp.zeros_like(one)]])
-            inputs = jnp.arange(delay), entries, active, jax.random.split(key, delay)
-            (x, log_p, block), accepted = jax.lax.scan(attempt, (x, log_p, block), inputs)
-            return (x, log_p, G + (columns @ block[:, b:, b:]) @ rows), (jnp.sum(accepted), jnp.sum(active))
+        def visit(carry, inputs, delays, update):
+            """Attempts one after the other. The sites of each one are the rows and columns `place` of `G`."""
+            if not delays:
+                return jax.lax.scan(attempt, carry, inputs)
+
+            def group(carry, inputs):
+                x, gain, G = carry
+                places, *rest = inputs
+                # All changes of the group lie in the rows and columns B, so that G' = G + G[:, B] M G[B, :].
+                # The block [[G_BB, 1], [1, 0]] obeys the same update as G and turns its last corner into M.
+                B = places.ravel()
+                columns, rows = G[:, :, B], G[:, B]
+                b = len(B)
+                one = jnp.broadcast_to(jnp.eye(b, dtype=G.dtype), (len(G), b, b))
+                block = jnp.block([[columns[:, B], one], [one, jnp.zeros_like(one)]])
+                inputs = jnp.arange(b).reshape(places.shape), *rest
+                (x, gain, block), accepted = visit((x, gain, block), inputs, delays[1:], _product)
+                return (x, gain, update(G, columns, block[:, b:, b:], rows, accepted)), accepted
+
+            inputs = jax.tree.map(lambda a: a.reshape(-1, delays[0], *a.shape[1:]), inputs)
+            carry, accepted = jax.lax.scan(group, carry, inputs)
+            return carry, accepted.ravel()
+
+        h = state.hopping(state.params, x)
+        delays = self.delay or _delays(len(h), sites.shape[1])
+        # Indices from `n_entries` on fill up the last group. They are never active.
+        order = jnp.arange(-(-n_entries // delays[0]) * delays[0])
 
         def sweep(carry, key):
-            x, log_p = carry
-            h = state.hopping(state.params, x)
-            # The eigenvectors of `eigh` on a GPU are orthogonal only to 1e-3 in single precision,
-            # so G is not computed from them. The inverse is a thousand times more accurate.
-            G = jnp.linalg.inv(nodes[:, None, None] * jnp.eye(len(h)) - h)
-            (x, log_p, _), counts = jax.lax.scan(group, (x, log_p, G), (order, jax.random.split(key, groups)))
-            return (x, log_p), counts
+            choice, key = jax.random.split(key)
+            active = (order < n_entries) & jax.random.bernoulli(choice, 7 / 8, order.shape)
+            entries = order % n_entries
+            inputs = sites[entries], entries, active, jax.random.split(key, len(order))
+            carry, accepted = visit(carry, inputs, delays, _short_product)
+            return carry, (jnp.sum(accepted), jnp.sum(active))
 
-        (x, log_p), (accepted, proposed) = jax.lax.scan(sweep, (x, log_p), jax.random.split(key, self.repeat))
-        return x, log_p, jnp.sum(accepted) / jnp.maximum(1, jnp.sum(proposed)).astype(log_p.dtype)
+        # The eigenvectors of `eigh` on a GPU are orthogonal only to 1e-3 in single precision,
+        # so G is not computed from them. The inverse is a thousand times more accurate.
+        G = jnp.linalg.inv(nodes[:, None, None] * jnp.eye(len(h)) - h)
+        keys = jax.random.split(key, self.repeat)
+        # The accepted changes are summed from zero and added to `log_p` at the end. In single precision, adding each
+        # small change to the large `log_p` would lose digits.
+        start = x, jnp.zeros_like(log_p), G
+        # The default on recent GPUs keeps only 10 bits of the factors in single precision, too few for `repeat` sweeps.
+        with jax.default_matmul_precision("highest"):
+            (x, gain, _), (accepted, proposed) = jax.lax.scan(sweep, start, keys)
+        return x, log_p + gain, jnp.sum(accepted) / jnp.maximum(1, jnp.sum(proposed)).astype(log_p.dtype)

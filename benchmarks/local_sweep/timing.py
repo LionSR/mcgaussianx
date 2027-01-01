@@ -1,67 +1,62 @@
 """Time per sweep of `LocalSweep` against one diagonalization per proposal, for ions on a square lattice.
 
-    python timing.py --L 8 12 16 --chains 64 512 --out timing.csv
+python timing.py    # writes timing.csv
 """
 
-import argparse
-import csv
 import time
+from pathlib import Path
 
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pandas as pd
+from gaussianx.experiment import write_rows
 from gaussianx.lattice import PeriodicLattice
 
 import mcgaussianx as mc
 
 
-def seconds_per_sweep(block, state, x0, sweeps: int, repeats: int = 3) -> float:
-    """Shortest of several calls after compilation."""
+def measure(block, state, x0, draws: int = 8, repeats: int = 3) -> tuple[float, float]:
+    """Time for one call of `block` in the fastest of several runs, and the drift of the last run with `draws` calls."""
     sampler = mc.Metropolis([block])
     chains = sampler.init(jax.random.key(0), state, x0)
     best = np.inf
-    for _ in range(repeats + 1):
+    for _ in range(repeats + 1):  # the first run compiles
         clock = time.perf_counter()
-        chains, mean = sampler.run(state, chains, sweeps, observe=density)
+        chains, mean = sampler.run(state, chains, draws, observe=lambda _, w: jnp.mean(w))
         jax.block_until_ready(mean)
         best = min(best, time.perf_counter() - clock)
-    return best / sweeps
+    return best / draws, float(chains.drift)
 
 
-def density(state, w):
-    return jnp.mean(w)
+def rows(L: int) -> list[dict]:
+    """Milliseconds per sweep in the present precision, for 64 and 256 chains."""
+    U, T, found = 5.0, 0.134, []
+    K = jnp.asarray(PeriodicLattice.square(L, L).hopping_matrix(), float)
+    hopping, potential = lambda U, w: K + jnp.diag(U * w), lambda U, w: -U / 2 * jnp.sum(w)
+    state = mc.ClassicalField(jnp.asarray(1 / T), jnp.asarray(U / 2), jnp.asarray(U), hopping, potential)
+    state = state.with_contour(4 + U / 2, 1e-5)
+    move = mc.flip((0, 1))
+    cases = {"low rank": (mc.LocalSweep(move, np.arange(L * L)[:, None], repeat=8), 8)}  # block and its sweeps
+    if L < 16:
+        cases["diagonalization"] = mc.Block(move, repeat=L * L), 1
+    for chains in 64, 256:
+        x0 = jnp.asarray(np.random.default_rng(0).integers(0, 2, (chains, L * L)), float)
+        for method, (block, sweeps) in cases.items():
+            t, drift = measure(block, state, x0)
+            t *= 1e3 / sweeps
+            row = {"device": jax.devices()[0].device_kind, "dtype": str(x0.dtype), "L": L, "chains": chains}
+            found.append(row | {"method": method, "ms_per_sweep": t, "ms_per_chain_sweep": t / chains, "drift": drift})
+            print(found[-1], flush=True)
+    return found
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--L", type=int, nargs="+", default=[8, 12, 16])
-    parser.add_argument("--chains", type=int, nargs="+", default=[64])
-    parser.add_argument("--delay", type=int, nargs="+", default=[16])
-    parser.add_argument("--direct-up-to", type=int, default=12, help="largest L with one diagonalization per proposal")
-    parser.add_argument("--out")
-    args = parser.parse_args()
-    U, T, rows = 5.0, 0.134, []
-    for L in args.L:
-        K = jnp.asarray(PeriodicLattice.square(L, L).hopping_matrix(), float)
-        hopping, potential = lambda U, w, K=K: K + jnp.diag(U * w), lambda U, w: -U / 2 * jnp.sum(w)
-        state = mc.ClassicalField(jnp.asarray(1 / T), jnp.asarray(U / 2), jnp.asarray(U), hopping, potential)
-        state = state.with_contour(4 + U / 2, 1e-5)
-        for chains in args.chains:
-            x0 = jnp.asarray(np.random.default_rng(0).integers(0, 2, (chains, L * L)), float)
-            sites, move = np.arange(L * L)[:, None], mc.flip((0, 1))
-            cases = [(f"low rank, delay {d}", mc.LocalSweep(move, sites, delay=d), 8) for d in args.delay]
-            if args.direct_up_to >= L:
-                cases.append(("diagonalization", mc.Block(move, repeat=L * L), 1))
-            for name, block, sweeps in cases:
-                t = 1e3 * seconds_per_sweep(block, state, x0, sweeps)
-                row = [jax.devices()[0].device_kind, str(x0.dtype), L, chains, name, f"{t:.3g}", f"{t / chains:.3g}"]
-                rows.append(row)
-                print(*row, flush=True)
-    if args.out:
-        with open(args.out, "w", newline="") as f:
-            out = csv.writer(f, lineterminator="\n")
-            out.writerow(["device", "dtype", "L", "chains", "method", "ms_per_sweep", "ms_per_chain_sweep"])
-            out.writerows(rows)
+    table = []
+    for double in False, True:
+        with jax.enable_x64(double):
+            table += [row for L in (8, 12, 16) for row in rows(L)]
+    write_rows(Path(__file__).with_name("timing.csv"), pd.DataFrame(table), float_format="%.3g")
 
 
 if __name__ == "__main__":

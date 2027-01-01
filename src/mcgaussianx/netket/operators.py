@@ -18,19 +18,6 @@ def _dtype(coefficients) -> type:
     return complex if any(np.iscomplexobj(c) and np.any(np.imag(c)) for c in coefficients) else float
 
 
-def _spin_terms(spin: normal_form.SpinCanonical):
-    """Yield `(sites, single-site matrices, coefficient)`, matrices in highest-weight-first order."""
-    if spin.factor_terms is not None:
-        yield from spin.factor_terms
-        return
-    S = normal_form.local_spin_matrices(spin.spin, pauli=spin.pauli)
-    for i, a in np.argwhere(spin.h_field):
-        yield (int(i),), (S[a],), -spin.h_field[i, a]
-    for i, j, a, b in np.argwhere(spin.j_coupling):
-        if i < j:
-            yield (int(i), int(j)), (S[a], S[b]), -spin.j_coupling[i, j, a, b]
-
-
 def to_netket(op: Any, hilbert: Any) -> Any:
     r"""Convert a fermionic or spin operator to a JAX operator on a NetKet space.
 
@@ -68,7 +55,7 @@ def to_netket(op: Any, hilbert: Any) -> Any:
     # Row and column k of a NetKet matrix belong to local_states[k].
     rank = np.argsort(order)
     sites, matrices = [], []
-    for where, factors, v in _spin_terms(spin):
+    for where, factors, v in spin.factor_terms:
         sites.append(where)
         matrices.append(v * reduce(np.kron, [np.asarray(m)[np.ix_(rank, rank)] for m in factors]))
     dtype = _dtype([*matrices, spin.constant])
