@@ -26,7 +26,7 @@ The list was written on 2027-01-01, after all runs of this record. It follows th
 | Fig. 9 | quench on 3×3 against $\mathbb Z_3$ | repeated |
 | Figs. 10 to 12 | quenches without charges | repeated as listed below |
 | Fig. 13 | quench with two charges | repeated; the curves differ at intermediate times |
-| Fig. 14 | maps of the electric field after this quench | open |
+| Fig. 14 | maps of the electric field after this quench | repeated; the maps differ at $t=0.2$ |
 | Tables I, II | parameters of the 8×8 states at $g^2=1.1$ and 1.2 | repeated |
 | text | times for which the evolution is meaningful on each lattice, and a check on 7×7 | missing |
 | Figs. 15, 16 | size of the terms in their approximation of the sums | excluded: our sums are evaluated in another way |
@@ -112,9 +112,12 @@ Charges at distance 4 on 8×8, $g^2$ from 4 to 0.5. The first column gives the r
 
 The ground state agrees with the paper, the string dissolves, and the field reaches the Coulomb value in both. **Between them the curves differ.** Our field falls later and is higher by up to 0.08 near $t=0.2$, and our Wilson loop is lower by up to 0.034 near $t=4$. The run with four times the samples agrees with the others within 0.007 in the field and 0.005 in the loop, so noise of our samples does not explain the difference. An independent program with another sampler and its own integration agrees with our field within 0.009 up to $t=0.25$, where the difference to the paper is largest; later times were not checked in this way, and the results of that program are not stored here. Our energy varies by about 0.1%, and the paper states about 1% for this quench. Earlier runs of ours with looser limits, not stored here, also had a drift of 1% and a field lower by up to 0.2. This suggests the error of the sum in the paper as the cause, but it is no proof.
 
+![Electric field on every link at three times after the quench, ours and published](maps.webp)
+
+The maps show the same on all 128 links. We read the published values from the colors, to about 0.01. At $t=0$ and $t=2$ the two agree within this. At $t=0.2$ our field is larger by 0.05 to 0.06 on the string, and differs by as much on the two links that continue it beyond the charges.
+
 ## Not done
 
-- The maps of the electric field after the quench with charges. The program is included.
 - The quenches without charges on 10×10 and 12×12 were computed before the moves of rows and columns were added to the sampler, so the commands reproduce them only within the statistical error.
 - Only the couplings 0.7, 0.8, 0.9, 1, 1.2, 1.5, 2, 2.5 and 3 have three seeds. The others that need samples have one.
 
@@ -132,7 +135,7 @@ One coupling takes from 20 minutes to two hours, and a quench with charges half 
 
 ## Audit
 
-An independent agent checked this record before the merge and wrote neither the code nor the text. It read the published curves again, recomputed the fits, and repeated five calculations, which agree with the stored ones to about $10^{-10}$. It found the error in the reading of Fig. 11, the different coefficient $b$ of the potential, results without stored data, and the targets that were missing. The text above contains the corrections. The comparisons with Tables I and II and with Fig. 8 and the program for Fig. 14 were added after the audit.
+An independent agent checked this record before the merge and wrote neither the code nor the text. It read the published curves again, recomputed the fits, and repeated five calculations, which agree with the stored ones to about $10^{-10}$. It found the error in the reading of Fig. 11, the different coefficient $b$ of the potential, results without stored data, and the targets that were missing. The text above contains the corrections. The comparisons with Tables I and II and with Figs. 8 and 14 were added after the audit.
 
 ## Commands
 

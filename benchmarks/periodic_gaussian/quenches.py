@@ -407,7 +407,9 @@ def published_maps(args) -> None:
             distance = np.abs(scale - color).sum(1)
             # The file rounds the colors, by up to 5/255 in the sum of the three components.
             assert distance.min() < 0.025, (color, distance.min())
-            rows.append([t, direction, *site, f"{(np.argmin(distance) + 0.5) / 128 - 1:.4f}"])
+            # Neutral gray is the middle of the scale, between two of its colors.
+            value = 0.0 if np.ptp(color) < 1e-3 else (np.argmin(distance) + 0.5) / 128 - 1
+            rows.append([t, direction, *site, f"{value:.4f}"])
     ex.write_rows(HERE / "published_maps.csv", sorted(set(map(tuple, rows))), ["t", "direction", "x1", "x2", "E"])
 
 
