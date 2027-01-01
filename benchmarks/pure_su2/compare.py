@@ -15,6 +15,7 @@ HERE = Path(__file__).parent
 LATTICES = {(2, 12): "12x12", (3, 4): "4x4x4"}
 LOOPS = "cos", "loop_22", "loop_12", "loop_21"
 IQR = 1.349  # interquartile range of a normal distribution in units of its standard deviation
+ONE_PLANE = "\n(released: one plane)"
 
 
 def runs(folder: Path) -> dict:
@@ -120,7 +121,10 @@ def draw(rows: list[dict]) -> None:
             axis.axhline(0, color="0.7", lw=0.8)
             axis.plot(x, 100 * (network / jastrow - 1), "o", mfc="none", color="0.4", label="released network")
             axis.plot(x, 100 * (value / jastrow - 1), "x", color="C0", label="ours")
-            axis.set(ylabel=r"$(E-E_\mathrm{Jastrow})/E_\mathrm{Jastrow}$ [%]", title=f"{name}, {lattice}")
+            axis.set(
+                ylabel=r"$(E-E_\mathrm{Jastrow})/E_\mathrm{Jastrow}$ [%]",
+                title=f"{name}, {lattice}" + ONE_PLANE * (lattice == "4x4x4"),
+            )
         axes[0].legend(loc="lower left")
         for axis, lattice, quantity, label, name in (
             (axes[1], "12x12", "creutz", r"$\chi$", "Fig. 2, middle"),
@@ -129,7 +133,7 @@ def draw(rows: list[dict]) -> None:
             x, value, error, network, spread = pick(lattice, quantity, "ours", "error", "network", "network_error")
             axis.errorbar(x, network, spread, fmt="o", mfc="none", color="0.4")
             axis.errorbar(x, value, error, fmt="x", color="C0")
-            axis.set(ylabel=label, title=f"{name}, {lattice}")
+            axis.set(ylabel=label, title=f"{name}, {lattice}" + ONE_PLANE * (lattice == "4x4x4"))
         axes[1].set_yscale("log")
         for axis in axes:
             axis.set(xscale="log", xlabel=r"$\lambda$")
