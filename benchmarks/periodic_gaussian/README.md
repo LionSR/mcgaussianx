@@ -24,8 +24,9 @@ The list was written on 2027-01-01, after all runs of this record. It follows th
 | Figs. 6, 7 | string tension by both methods, and its law at weak coupling | repeated |
 | Fig. 8 | 3×3 against exact $\mathbb Z_3$ energies, and the variance of the electric field | open |
 | Fig. 9 | quench on 3×3 against $\mathbb Z_3$ | repeated |
-| Figs. 10 to 13 | quenches without charges | repeated as listed below |
-| Fig. 14 | maps of the electric field after the quench with charges | open; the field on the string is compared |
+| Figs. 10 to 12 | quenches without charges | repeated as listed below |
+| Fig. 13 | quench with two charges | repeated; the curves differ at intermediate times |
+| Fig. 14 | maps of the electric field after this quench | open |
 | Figs. 15, 16 | size of the terms in their approximation of the sums | excluded: our sums are evaluated in another way |
 
 ## Ground states
