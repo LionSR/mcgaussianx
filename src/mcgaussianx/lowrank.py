@@ -14,6 +14,7 @@ $G_{SS}$ at the nodes, and an accepted one is a low-rank update of $G$. A sweep 
 $O(N^3)$ instead of $O(N^4)$, and consists of matrix products.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 from typing import Any, NamedTuple
@@ -155,6 +156,41 @@ def _short_product(G: Array, columns: Array, middle: Array, rows: Array, accepte
     return jax.lax.switch(jnp.searchsorted(jnp.array(sizes), largest), [partial(product, n) for n in sizes])
 
 
+def delayed(attempt: Callable, carry: tuple, inputs: tuple, delays: tuple[int, ...], update: Callable = _product):
+    """Scan `attempt` over `inputs`, with products of large matrices in place of many updates of low rank.
+
+    The last entry of `carry` is a matrix `G` with one leading axis, and the first one of `inputs` holds the rows and
+    columns `place` that an attempt needs, all different within a group. `attempt(carry, (place, ...))` may only read
+    `G[:, :, place]` and `G[:, place]` and may change `G` by `G[:, :, place] @ M @ G[:, place]`. It returns the new
+    carry and whether it accepted. `G` is updated after every `delays[0]` attempts, a multiple of `delays[1]`, and so on.
+    """
+    if not delays:
+        return jax.lax.scan(attempt, carry, inputs)
+
+    def group(carry, inputs):
+        *others, G = carry
+        places, *rest = inputs
+        # All changes of the group lie in the rows and columns B, so that G' = G + G[:, B] M G[B, :].
+        # The block [[G_BB, 1], [1, 0]] obeys the same update as G and turns its last corner into M.
+        B = places.ravel()
+        columns, rows = G[:, :, B], G[:, B]
+        b = len(B)
+        block = bordered(columns[:, B])
+        inputs = jnp.arange(b).reshape(places.shape), *rest
+        (*others, block), accepted = delayed(attempt, (*others, block), inputs, delays[1:])
+        return (*others, update(G, columns, block[:, b:, b:], rows, accepted)), accepted
+
+    inputs = jax.tree.map(lambda a: a.reshape(-1, delays[0], *a.shape[1:]), inputs)
+    carry, accepted = jax.lax.scan(group, carry, inputs)
+    return carry, accepted.reshape(-1, *accepted.shape[2:])
+
+
+def bordered(block: Array) -> Array:
+    """The matrices `[[block, 1], [1, 0]]`, whose last corner collects the updates of `delayed`."""
+    one = jnp.broadcast_to(jnp.eye(block.shape[-1], dtype=block.dtype), block.shape)
+    return jnp.block([[block, one], [one, jnp.zeros_like(one)]])
+
+
 def _delays(n: int, k: int) -> tuple[int, int]:
     """Numbers of proposals between two updates that need the least memory traffic.
 
@@ -258,29 +294,6 @@ class LocalSweep:
             x = jax.tree.map(lambda a, b: jnp.where(accept, a, b), new, x)
             return (x, jnp.where(accept, gain + change, gain), G), accept
 
-        def visit(carry, inputs, delays, update):
-            """Attempts one after the other. The sites of each one are the rows and columns `place` of `G`."""
-            if not delays:
-                return jax.lax.scan(attempt, carry, inputs)
-
-            def group(carry, inputs):
-                x, gain, G = carry
-                places, *rest = inputs
-                # All changes of the group lie in the rows and columns B, so that G' = G + G[:, B] M G[B, :].
-                # The block [[G_BB, 1], [1, 0]] obeys the same update as G and turns its last corner into M.
-                B = places.ravel()
-                columns, rows = G[:, :, B], G[:, B]
-                b = len(B)
-                one = jnp.broadcast_to(jnp.eye(b, dtype=G.dtype), (len(G), b, b))
-                block = jnp.block([[columns[:, B], one], [one, jnp.zeros_like(one)]])
-                inputs = jnp.arange(b).reshape(places.shape), *rest
-                (x, gain, block), accepted = visit((x, gain, block), inputs, delays[1:], _product)
-                return (x, gain, update(G, columns, block[:, b:, b:], rows, accepted)), accepted
-
-            inputs = jax.tree.map(lambda a: a.reshape(-1, delays[0], *a.shape[1:]), inputs)
-            carry, accepted = jax.lax.scan(group, carry, inputs)
-            return carry, accepted.ravel()
-
         h = state.hopping(state.params, x)
         delays = self.delay or _delays(len(h), sites.shape[1])
         # Indices from `n_entries` on fill up the last group. They are never active.
@@ -291,7 +304,7 @@ class LocalSweep:
             active = (order < n_entries) & jax.random.bernoulli(choice, 7 / 8, order.shape)
             entries = order % n_entries
             inputs = sites[entries], entries, active, jax.random.split(key, len(order))
-            carry, accepted = visit(carry, inputs, delays, _short_product)
+            carry, accepted = delayed(attempt, carry, inputs, delays, _short_product)
             return carry, (jnp.sum(accepted), jnp.sum(active))
 
         # The eigenvectors of `eigh` on a GPU are orthogonal only to 1e-3 in single precision,

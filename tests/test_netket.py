@@ -6,13 +6,15 @@ import gaussianx as ng
 import jax
 import jax.numpy as jnp
 import numpy as np
+import optax
 import pytest
 from gaussianx.vqs.occupations import log_amplitude
 
 nk = pytest.importorskip("netket")
 nn = pytest.importorskip("flax.linen")
 
-from mcgaussianx import models, netket  # noqa: E402
+import mcgaussianx as mc  # noqa: E402
+from mcgaussianx import gauge, models, netket  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -248,3 +250,26 @@ def test_density_matrix_sums_the_auxiliary_modes_of_a_gaussian_peps():
     A = np.nan_to_num(np.exp(np.asarray(ket.apply(variables, jnp.asarray(np.stack(full))))))
     pairs = np.array([[np.concatenate((y, z)) for z in x] for y in x])
     np.testing.assert_allclose(np.exp(density.apply(variables, jnp.asarray(pairs))), A @ A.conj().T, rtol=1e-10)
+
+
+def test_driver_of_fields():
+    """`VMC_SR` finds the direction of `natural_gradient` on the same samples of a gauge theory."""
+    lattice = gauge.GaugeLattice((2, 4))
+    state = gauge.GaussianPEPS(lattice).state(key=jax.random.key(0))
+    H = gauge.KogutSusskind(lattice, *(jnp.asarray(v) for v in (1.0, 1.0, 0.0, 0.0)), jnp.zeros(0))
+    sampler = mc.Metropolis([gauge.GaussianPEPSSweep(gauge.link_moves(lattice)[0], 1)])
+    start = lattice.random(jax.random.key(1), (16,))
+    ket, operator = netket.field_state(state, H, sampler, start, n_samples=64, n_discard_per_chain=0, chunk_size=16)
+    assert ket.samples.shape[:2] == (16, 4)
+    links = ket.samples.reshape(-1, *start.shape[1:])
+    local = jax.vmap(lambda theta: H.local(state, theta))(links)
+    np.testing.assert_allclose(ket.local_estimators(operator).data.ravel(), local.real, rtol=1e-9)
+    expected = mc.natural_gradient(state.log_psi, state.params, links, local.real, shift=1e-2)
+    O = jax.vmap(jax.grad(state.log_psi), (None, 0))(state.params, links)["T"].reshape(len(links), -1)
+    shift = 1e-2 * jnp.mean(jnp.var(O, axis=0))  # that of NetKet is not relative to the metric
+    driver = nk.driver.VMC_SR(operator, optax.sgd(0.1), diag_shift=shift, variational_state=ket, mode="real")
+    _, direction = driver.compute_loss_and_update()
+    # The gradient of NetKet is that of the energy, twice the direction of imaginary time.
+    np.testing.assert_allclose(direction["T"], -2 * expected.direction["T"], rtol=1e-6, atol=1e-9)
+    driver.run(2, show_progress=False)
+    assert np.isfinite(ket.expect(operator).mean)

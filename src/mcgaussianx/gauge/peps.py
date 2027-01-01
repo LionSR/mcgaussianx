@@ -12,14 +12,16 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 import numpy as np
+from gaussianx.gaussian.pfaffian import slogdet
 from gaussianx.geometry import forward_laplacian
 from gaussianx.vqs.conditional import Amplitude
 from jax import Array
 
+from ..lowrank import bordered, delayed
 from ..moves import Move
 from .lattice import GaugeLattice
 
-__all__ = ["GaussianPEPS", "PEPSSweep"]
+__all__ = ["GaussianPEPS", "GaussianPEPSSweep"]
 
 
 @dataclass(frozen=True)
@@ -100,11 +102,12 @@ class GaussianPEPS:
 
     def log_psi(self, params: dict, theta: Array) -> Array:
         r"""$\ln|\Psi|$ for one configuration of the links."""
-        return jnp.linalg.slogdet(self._system(params, theta)[0])[1]
+        return slogdet(self._system(params, theta)[0])[1]
 
     def propagator(self, params: dict, theta: Array) -> Array:
         r"""$S=(1-TD)^{-1}T$ on the even sites, which is Hermitian."""
-        return jnp.linalg.solve(*self._system(params, theta))
+        matrix, T = self._system(params, theta)
+        return slogdet(matrix, return_inv=True)[2] @ T
 
     def change(self, params: dict, theta: Array, link: Array, new: Array) -> Array:
         r"""$Z$ on the even modes that the odd site of `link` reaches, if this link becomes `new`.
@@ -171,11 +174,13 @@ def peps_of(state: Amplitude) -> GaussianPEPS | None:
 
 
 @dataclass(frozen=True, eq=False)
-class PEPSSweep:
+class GaussianPEPSSweep:
     """`repeat` sweeps over the links of a `GaussianPEPS`, for `Metropolis`.
 
     `move` proposes a new value for one link at a time. Its probability needs a determinant of the size of two legs, and
-    an accepted one is a low-rank update of `GaussianPEPS.propagator`, which is computed anew for every sweep.
+    the block of `GaussianPEPS.propagator` for one odd site. The links of a site change only its block of $D$. So they
+    are visited together, and the whole propagator is updated by `delayed` after a group of sites. It is computed anew
+    for every call, not for every sweep.
     """
 
     move: Move
@@ -185,33 +190,44 @@ class PEPSSweep:
     def validate(self, state: Any, x: Any) -> None:
         """Raise an error for any other state."""
         if peps_of(state) is None:
-            raise ValueError("PEPSSweep needs a state of GaussianPEPS.")
+            raise ValueError("GaussianPEPSSweep needs a state of GaussianPEPS.")
 
     def advance(self, state: Amplitude, scale: Array, x: Array, log_p: Array, key: Array):
         """Sweep one chain; return the position, its log-probability and the acceptance."""
         peps = peps_of(state)
-        site, _, _, modes = (jnp.asarray(v) for v in peps.places)
+        _, _, links, modes = (jnp.asarray(v) for v in peps.places)
+        count, size = modes.shape
+        group = min((k for k in range(1, count + 1) if count % k == 0), key=lambda k: abs(k - count**0.5))
 
         def attempt(carry, inputs):
-            x, log_p, S = carry
+            x, log_p, block = carry
             link, key = inputs
             propose_key, accept_key = jax.random.split(key)
             new, correction = self.move.propose(propose_key, x[link][None], scale, None)
-            near = modes[site[link]]
             Z = peps.change(state.params, x, link, new[0])
-            core = peps.core(S[near][:, near], Z)
+            core = peps.core(block[:size, :size], Z)
             change = 2 * jnp.linalg.slogdet(core)[1]
             accept = -jax.random.exponential(accept_key, (), log_p.dtype) < change + correction
-            SZ = S[:, near] @ Z
+            SZ = block[:, :size] @ Z
             update = jnp.where(accept, jnp.linalg.solve(core, SZ.conj().T), 0)
             x = x.at[link].set(jnp.where(accept, new[0], x[link]))
-            return (x, log_p + jnp.where(accept, change, 0), S + SZ @ update), accept
+            return (x, log_p + jnp.where(accept, change, 0), block + SZ @ update), accept
+
+        def visit(carry, inputs):
+            """All links of one odd site, with the update of the propagator in the corner of the bordered block."""
+            x, log_p, S = carry
+            place, around, keys = inputs
+            columns, rows = S[:, :, place], S[:, place]
+            start = x, log_p, bordered(columns[0, place])
+            (x, log_p, block), accepted = jax.lax.scan(attempt, start, (around, keys))
+            return (x, log_p, S + (columns @ block[size:, size:]) @ rows), accepted
 
         def sweep(carry, key):
-            x, log_p = carry
-            inputs = jnp.arange(len(x)), jax.random.split(key, len(x))
-            (x, log_p, _), accepted = jax.lax.scan(attempt, (x, log_p, peps.propagator(state.params, x)), inputs)
-            return (x, log_p), jnp.mean(accepted.astype(log_p.dtype))
+            carry, accepted = delayed(visit, carry, (modes, links, jax.random.split(key, links.shape)), (group,))
+            return carry, jnp.mean(accepted.astype(log_p.dtype))
 
-        (x, log_p), rates = jax.lax.scan(sweep, (x, log_p), jax.random.split(key, self.repeat))
+        start = x, log_p, peps.propagator(state.params, x)[None]
+        # As in `LocalSweep`, the default precision of products on recent GPUs is too low for accumulated updates.
+        with jax.default_matmul_precision("highest"):
+            (x, log_p, _), rates = jax.lax.scan(sweep, start, jax.random.split(key, self.repeat))
         return x, log_p, jnp.mean(rates)
