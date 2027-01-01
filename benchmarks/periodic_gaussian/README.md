@@ -1,6 +1,6 @@
 # Complex periodic Gaussian states for compact QED
 
-Ground states and real-time evolution of U(1) gauge theory without fermions in 2+1 dimensions, after Bender, Emonts, Zohar and Cirac ([arXiv:2006.10038](https://arxiv.org/abs/2006.10038)), with `mcgaussianx.gauge.PeriodicGaussian`.
+Ground states and real-time evolution of U(1) gauge theory without fermions in 2+1 dimensions, after Bender, Emonts, Zohar and Cirac ([arXiv:2006.10038v2](https://arxiv.org/abs/2006.10038v2)), with `mcgaussianx.gauge.PeriodicGaussian`. It follows the [reproduction protocol](https://sirui-lu.com/gaussianx/benchmarks/protocol/) of gaussianx.
 
 $$
 H=\frac{g^2}{2}\sum_\ell E_\ell^2+\frac1{g^2}\sum_p(1-\cos\theta_p)
@@ -9,6 +9,24 @@ $$
 ![String tension, and Wilson loops and electric fields after quenches](figure.webp)
 
 The state is a Gaussian in the electric basis, made periodic by a sum over integers. It has one complex parameter for every momentum. The sum converges quickly over heights at strong coupling and over windings of the plaquettes at weak coupling. Between them we enumerate the most important heights and sample the others. Energy, gradient and metric come from the same list of configurations, so the evolution conserves the energy as long as one list is used. A jump of the energy at a change of the list measures the error of the sum.
+
+## Scope
+
+The list was written on 2027-01-01, after all runs of this record. It follows the numbers of the figures in version 2.
+
+| Target | What the authors calculate | Here |
+|---|---|---|
+| Fig. 1 | one plaquette against the exact energy | repeated |
+| Fig. 2 | energy on the infinite lattice | repeated |
+| Fig. 3 | extrapolation of the energy in the size | enters Fig. 2, without its own comparison |
+| Fig. 4 | static potential at $g^2=2$ | repeated |
+| Fig. 5 | Wilson loops at $g^2=0.5$ on 20×20 | the fit is compared, not every loop |
+| Figs. 6, 7 | string tension by both methods, and its law at weak coupling | repeated |
+| Fig. 8 | 3×3 against exact $\mathbb Z_3$ energies, and the variance of the electric field | open |
+| Fig. 9 | quench on 3×3 against $\mathbb Z_3$ | repeated |
+| Figs. 10 to 13 | quenches without charges | repeated as listed below |
+| Fig. 14 | maps of the electric field after the quench with charges | open; the field on the string is compared |
+| Figs. 15, 16 | size of the terms in their approximation of the sums | excluded: our sums are evaluated in another way |
 
 ## Ground states
 

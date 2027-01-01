@@ -27,6 +27,7 @@ from mcgaussianx.gauge import (
     mesons,
     one_body,
     rotate,
+    spin_correlations,
     structure_factor,
     twist,
 )
@@ -185,7 +186,7 @@ def test_su2_gauge_invariance_on_a_torus(shape):
 @pytest.mark.parametrize("group", [U1(), SU2(), SU3()], ids=["U1", "SU2", "SU3"])
 def test_smeared_links_keep_the_gauge_symmetry(group, shape):
     lattice = GaugeLattice(shape, group=group, staggered=group == SU3())
-    matter = GaugeMatter(lattice, ((1, 2, 5, 6),), degree=3, backflow=Smearing(2, 3), dressing=Smearing(1, 2))
+    matter = GaugeMatter(lattice, ((1, 2, 5, 6),), degree=3, backflow=Smearing(2, 3), dressing=Smearing(1, 0))
     state = matter.state(hopping=0.6, flux=0.3, key=jax.random.key(1))
     leaves, tree = jax.tree.flatten(state)
     keys = jax.random.split(jax.random.key(2), len(leaves))
@@ -429,3 +430,15 @@ def test_wilson_loops():
     flux = lattice.uniform(-1)
     np.testing.assert_allclose(lattice.wilson_loops(flux, 1, 1), -1, atol=1e-12)
     np.testing.assert_allclose(lattice.wilson_loops(flux, 1, 2), 1, atol=1e-12)
+
+
+def test_spin_correlations():
+    """A Neel state, and two species in the same orbitals, which form a singlet for every configuration of the links."""
+    lattice = GaugeLattice((4, 4))
+    odd, even = (tuple(int(x) for x in np.flatnonzero(lattice.signs == s)) for s in (-1, 1))
+    theta = lattice.random(jax.random.key(0))
+    neel = spin_correlations(one_body(GaugeMatter(lattice, (odd, even), 3).state(hopping=0.0), theta))
+    np.testing.assert_allclose(neel, np.outer(lattice.signs, lattice.signs) / 2 + np.eye(16), atol=1e-12)
+    singlet = spin_correlations(one_body(GaugeMatter(lattice, (odd, odd), 3).state(hopping=1.0), theta))
+    assert abs(singlet[0, 1]) > 1e-3
+    np.testing.assert_allclose(singlet.sum(1), 0, atol=1e-12)

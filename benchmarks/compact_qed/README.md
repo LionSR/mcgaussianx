@@ -1,6 +1,6 @@
 # Compact QED in 2+1 dimensions
 
-Variational Monte Carlo for U(1) gauge fields and staggered fermions after Bender, Emonts and Cirac ([arXiv:2304.05916](https://arxiv.org/abs/2304.05916), Figs. 6 and 7 and the study at finite density), on the 8×8 torus with `mcgaussianx.gauge`.
+Variational Monte Carlo for U(1) gauge fields and staggered fermions after Bender, Emonts and Cirac ([arXiv:2304.05916v1](https://arxiv.org/abs/2304.05916v1)) with `mcgaussianx.gauge`. It follows the [reproduction protocol](https://sirui-lu.com/gaussianx/benchmarks/protocol/) of gaussianx.
 
 $$
 H=\frac{g^2}{2}\sum_\ell E_\ell^2+g_\mathrm{mag}\sum_p(1-\cos\theta_p)-t\sum_{\ell\alpha}(\psi^\dagger_\alpha e^{i\theta}\psi_\alpha+\mathrm{h.c.})
@@ -8,9 +8,34 @@ $$
 
 ![Energies without fermions, and flux with two species](figure.webp)
 
+## Scope
+
+The list was written on 2027-01-01. The runs for Figs. 5, 6 and 9 are older than it, and those for Figs. 7 and 8 are newer.
+
+| Target in version 1 | What the authors calculate | Here |
+|---|---|---|
+| Fig. 3 | violation of Gauss's law at random parameters, 12×12 | not repeated as a figure: a test checks that the terms of the energy do not change under gauge transformations |
+| Fig. 4 | the flux at $g^2=0$, which is $\pi$ | excluded: the exact limit, which this ansatz contains |
+| Fig. 5 | energy without fermions, 8×8, 39 values of $g^2$ | all values |
+| Fig. 6 | $\langle\cos\theta_p\rangle$ with two species, $L=8$ to 16 | $L=8$, 17 values of $g^2>0$; the other sizes come with the runs for Fig. 7 |
+| Fig. 7 | correlation ratio $r_\mathrm{AFM}$, $L=8$ to 16, and its crossings | planned: all five sizes at the 17 values of $g^2>0$ |
+| Fig. 8 | spin correlations on 16×16 at $g^2=0.1$ and 0.85 | planned: both values |
+| Fig. 9 | energies at finite chemical potential, 8×8 | five values of $\mu$ for each of two masses |
+| Fig. 10 | acceptance of their moves | excluded: a property of their sampler |
+
+Figs. 1 and 2 have no data. Determinantal Monte Carlo is shown in the paper for comparison and is not repeated.
+
+Rules for Figs. 7 and 8:
+
+1. The state has no network, as in the paper, and the polynomial of the orbitals has degree 6. Published values come from the vector graphics in the arXiv source (`published_spins.csv`) and have no errors.
+2. The published $g^2$ is half of ours, as inferred below from Fig. 6. Fig. 7 tests this independently: on 8×8 we also compute the same numerical values of $g^2$ without the factor and report which agrees better.
+3. We give signed differences, ours minus published, with the jackknife error over the chains. R-hat of the flux and energy must be below 1.01 and the rest is marked.
+4. The normalization of the correlations in Fig. 8 is not stated beyond Eq. (37). If one common factor is needed, it is reported as a fit.
+5. Crossings come from linear interpolation between the values of $g^2$, for our and the published curves in the same way.
+
 ## Without fermions, $g_\mathrm{mag}=1/g^2$
 
-- Our energies agree with the published ones within 1.1% at all 39 couplings. Above $g^2=2$ they equal those of the complex periodic Gaussian states of [arXiv:2006.10038](https://arxiv.org/abs/2006.10038), the other data set of Fig. 6, within 0.03%.
+- Our energies agree with the published ones within 1.1% at all 39 couplings. Above $g^2=2$ they equal those of the complex periodic Gaussian states of [arXiv:2006.10038](https://arxiv.org/abs/2006.10038), the other data set of Fig. 5, within 0.03%.
 - At $g^2=0.4$ to 0.6 our energies are 0.1% to 0.3% above the published ones, more than the errors. For some couplings above 2.3 the published points lie up to 0.3% below second-order perturbation theory in $1/g^4$, which ours follow, so their own error is of this size.
 - Between $g^2=0.7$ and 1.4 our energies are lower than both published variational energies, by at least 1.0% at $g^2=0.8$.
 - With equivariant maps of the links in $\Psi_G$ (`--maps`, not in the paper) the energies at the six computed couplings are the lowest of all. The variance of the local energy falls by a factor of 4.5 to 16.
@@ -138,4 +163,4 @@ python plot.py data figure.pdf
 
 `--smaller L` optimizes the network on an $L\times L$ lattice first, and `--single` minimizes the backflow in single precision. The stored runs are older than `--single` and use double precision.
 
-`published.csv` holds the numbers read from the vector graphics of the two papers, and `published_density.csv` those at finite density after the changes described above. `data/density.csv` has the comparison at finite density. `data/results.csv` has every other completed run, including error bars, R-hat and the variance of the local energy.
+`published.csv` holds the numbers read from the vector graphics of the two papers, and `published_spins.csv` those of Figs. 7 and 8 of the later paper, and `published_density.csv` those at finite density after the changes described above. `data/density.csv` has the comparison at finite density. `data/results.csv` has every other completed run, including error bars, R-hat and the variance of the local energy.

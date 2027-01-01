@@ -150,6 +150,42 @@ def trace_fermions(args):
     return state, sampler, x, history, longest, mixed
 
 
+def spin_order(lattice: GaugeLattice, spins: np.ndarray, densities: np.ndarray) -> tuple[dict, list]:
+    """Correlation ratio of Eq. (38) with its error, and the correlations of Eq. (37) for every displacement.
+
+    `spins[chain, dx, dy]` is averaged over the sites and `densities[chain, species, site]` over the draws.
+    """
+    k = 2 * np.pi / lattice.shape[0]
+    d = np.stack(np.indices(lattice.shape))
+    phase = lambda q: np.cos(q[0] * d[0] + q[1] * d[1])
+    order = phase((np.pi, np.pi))
+    near = (phase((np.pi + k, np.pi)) + phase((np.pi, np.pi + k))) / 2
+
+    def ratio(c):
+        return 1 - np.sum(near * c) / np.sum(order * c)
+
+    def disconnected(n):
+        product = np.einsum("sx,sy->xy", n, n) - np.outer(n.sum(0), n.sum(0)) / len(n)
+        return displaced(lattice, product)
+
+    n = len(spins)
+    others = lambda v: (v.sum(0) - v) / (n - 1)  # the mean without each chain
+    jackknife = lambda v: np.sqrt((n - 1) / n * np.sum((v - v.mean(0)) ** 2, axis=0))
+    mean, left = spins.mean(0), others(spins)
+    row = {"afm_ratio": ratio(mean), "afm_ratio_error": jackknife(np.array([ratio(c) for c in left]))}
+    connected = mean - disconnected(densities.mean(0))
+    error = jackknife(left - np.array([disconnected(v) for v in others(densities)]))
+    columns = (*d, mean, jackknife(left), connected, error)
+    return {k: float(v) for k, v in row.items()}, list(zip(*(v.ravel().tolist() for v in columns), strict=True))
+
+
+def displaced(lattice: GaugeLattice, matrix):
+    """Average of `matrix[x, x + d]` over the sites x, for every displacement d."""
+    x = np.stack(np.unravel_index(np.arange(lattice.n_sites), lattice.shape))
+    y = np.ravel_multi_index(tuple(x[:, :, None] + x[:, None]), lattice.shape, mode="wrap")
+    return matrix[np.arange(lattice.n_sites)[:, None], y].mean(0).reshape(lattice.shape)
+
+
 def run(args) -> None:
     lattice, H, matter, magnetic = problem(args)
     clock = time.perf_counter()
@@ -168,6 +204,10 @@ def run(args) -> None:
         energy = sum(terms.values())
         traces = lattice.plaquette_traces(theta)
         flux = jnp.sum(jnp.angle(traces * np.sign(magnetic))) / PERIOD
+        if args.spins:
+            G = gauge.one_body(state, theta)
+            terms["spins"] = displaced(lattice, gauge.spin_correlations(G))
+            terms["densities"] = jnp.einsum("sxaxa->sx", G).real
         if matter.canted:
             terms["imbalance"] = -2 / args.mu * terms["chemical"]
         return {
@@ -182,7 +222,7 @@ def run(args) -> None:
         state, sampler, x, history, observe = sample_fermions(args, lattice, H, matter, state, x, network)
     # New chains for the final state, so that the result does not remember the optimization.
     chains = sampler.warmup(state, sampler.init(jax.random.fold_in(key, 1), state, x), 2 * args.warmup)
-    chunk = args.chunk if args.backflow else None
+    chunk = args.chunk if args.backflow or args.spins else None
     chains, values = sampler.run(state, chains, args.draws, thin=args.thin, observe=observe, chunk=chunk)
     row = {
         "model": args.model,
@@ -199,6 +239,11 @@ def run(args) -> None:
         "seed": args.seed,
         "mixed_start": mixed,
     }
+    correlations = []
+    if args.spins:
+        spins, densities = (np.asarray(values.pop(k)).mean(0) for k in ("spins", "densities"))
+        order, correlations = spin_order(lattice, spins, densities)
+        row |= order
     for name, v in values.items():
         e = mc.estimate(np.asarray(v, float))
         numbers = {name: e.mean, f"{name}_error": e.error, f"{name}_rhat": e.rhat}
@@ -218,6 +263,9 @@ def run(args) -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     name = f"{args.model}_L{args.L}_{point}_d{matter.degree}{'_maps' * args.maps}{'_backflow' * args.backflow}_s{args.seed}.json"
     (args.out / name).write_text(json.dumps(row, indent=1) + "\n")
+    if correlations:
+        columns = ("dx", "dy", "full", "full_error", "connected", "connected_error")
+        ex.write_rows((args.out / name).with_suffix(".spins.csv"), correlations, columns)
     print(json.dumps(row), flush=True)
 
 
@@ -339,6 +387,7 @@ if __name__ == "__main__":
     r.add_argument("--smaller", type=int, help="linear size of a lattice on which the network is optimized first")
     r.add_argument("--single", action="store_true", help="minimize the backflow in single precision")
     r.add_argument("--mixed-above", type=float, default=0.4, help="g2 from which half of the chains start at random")
+    r.add_argument("--spins", action="store_true", help="two_flavors without --backflow: correlations of the spins")
     r.add_argument("--chains", type=int, default=512)
     r.add_argument("--warmup", type=int, default=100)
     r.add_argument("--steps", type=int, default=300)

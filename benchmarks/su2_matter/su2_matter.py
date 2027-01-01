@@ -276,9 +276,10 @@ def problem(args):
     if args.fermion_electric != 1:
         fields = (lattice, H.g2, H.magnetic, H.t, H.mass, H.mu)
         H = ScaledElectric(*fields, jnp.asarray(args.fermion_electric))
-    maps = {"dressing": Smearing(1, 4)} if args.maps else {}
+    smearing = Smearing(args.map_layers, args.map_width)
+    maps = {"dressing": smearing} if args.maps else {}
     if args.maps and species:
-        maps["backflow"] = Smearing(1, 4)
+        maps["backflow"] = smearing
     state = GaugeMatter(lattice, species, args.degree, **maps).state(
         hopping=args.t, flux=0.8 * min(1.0, magnetic / args.g2)
     )
@@ -338,6 +339,7 @@ def file_name(args) -> str:
         + f"_su{args.colors}" * (args.colors != 2)
         + f"_b{args.baryons}" * bool(args.baryons)
         + "_maps" * args.maps
+        + f"{args.map_layers}x{args.map_width}" * (args.maps and (args.map_layers, args.map_width) != (1, 4))
         + "_backflow" * args.backflow
     )
     kind += f"_n{args.backflow_steps}" * (args.backflow and args.backflow_steps != 450)
@@ -418,6 +420,8 @@ def run(args) -> None:
         "colors": args.colors,
         "baryons": args.baryons,
         "maps": args.maps,
+        "map_layers": args.map_layers if args.maps else 0,
+        "map_width": args.map_width if args.maps else 0,
         "backflow": args.backflow,
         "backflow_steps": args.backflow_steps if args.backflow else 0,
         "momentum": args.momentum,
@@ -481,6 +485,8 @@ def collect(args) -> None:
         "t",
         "mass",
         "maps",
+        "map_layers",
+        "map_width",
         "backflow",
         "backflow_steps",
         "momentum",
@@ -523,6 +529,9 @@ def collect(args) -> None:
         "single": False,
     }
     rows = [absent | json.loads(p.read_text()) for p in sorted(args.data.glob("*.json"))]
+    for r in rows:  # older files have no size of the maps, which was fixed
+        r.setdefault("map_layers", 1 if r["maps"] else 0)
+        r.setdefault("map_width", 4 if r["maps"] else 0)
     table = []
     for r in sorted(
         rows,
@@ -533,6 +542,8 @@ def collect(args) -> None:
             r["baryons"],
             r["L"],
             r["maps"],
+            r["map_layers"],
+            r["map_width"],
             r["backflow"],
             -r["fermion_electric"],
             -r["g2"],
@@ -577,6 +588,8 @@ if __name__ == "__main__":
     r.add_argument("--pure", action="store_true", help="no fermions")
     r.add_argument("--degree", type=int, default=6, help="degree of the polynomial of the hopping matrix")
     r.add_argument("--maps", action="store_true", help="add gauge-equivariant maps of the links")
+    r.add_argument("--map-layers", type=int, default=1, help="with --maps, number of layers")
+    r.add_argument("--map-width", type=int, default=4, help="with --maps, channels of the network; 0 for constants")
     r.add_argument("--backflow", action="store_true", help="orbitals that depend on the occupations")
     r.add_argument("--backflow-steps", type=int, default=450)
     r.add_argument(
