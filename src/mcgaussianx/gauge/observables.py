@@ -52,14 +52,14 @@ def spin_correlations(G: Array) -> Array:
     $S^\beta_\alpha(x)=\sum_ac_{xa\alpha}^\dagger c_{xa\beta}-\frac{\delta_{\alpha\beta}}{n}\sum_\gamma\sum_ac_{xa\gamma}^\dagger c_{xa\gamma}$ generates the rotations of the $n$ species,
     which must be independent of each other in the state. For two species the sum is $2\,\mathbf S_x\cdot\mathbf S_y$.
     """
-    species, n = len(G), G.shape[1]
+    species, sites = len(G), G.shape[1]
     density = jnp.einsum("sxaxa->sx", G).real
     # Wick's theorem: <c+_xa c_xb c+_yb c_ya> with species s and r of the two lines.
     exchange = jnp.einsum("sxayb,rybxa->srxy", G, G, optimize=True).real
-    same = jnp.einsum("sx,sy->xy", density, density) - jnp.einsum("x,y->xy", density.sum(0), density.sum(0)) / species
-    local = jnp.eye(n) * density.sum(0)
-    # The trace over species removes 1/n of the correlations of the total density.
-    return same + species * local - exchange.sum((0, 1)) - (local - jnp.einsum("ssxy->xy", exchange)) / species
+    direct = jnp.einsum("sx,sy->xy", density, density) - jnp.einsum("x,y->xy", density.sum(0), density.sum(0)) / species
+    local = jnp.eye(sites) * density.sum(0)
+    # The trace over species removes 1/species of the correlations of the total density.
+    return direct + species * local - exchange.sum((0, 1)) - (local - jnp.einsum("ssxy->xy", exchange)) / species
 
 
 def color_charge(G: Array) -> Array:

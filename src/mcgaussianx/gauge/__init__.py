@@ -28,6 +28,7 @@ from .maps import Identity, LinkMap, Smearing
 from .matter import GaugeMatter, covariant_orbitals
 from .moves import link_moves, rotate, twist
 from .observables import color_charge, mesons, one_body, spin_correlations, structure_factor
+from .peps import GaussianPEPS, PEPSSweep
 from .periodic import Heights, PeriodicGaussian, PlaquetteModes, Windings, log_wilson_loop, split_field
 
 __all__ = [
@@ -37,10 +38,12 @@ __all__ = [
     "GaugeBackflow",
     "GaugeLattice",
     "GaugeMatter",
+    "GaussianPEPS",
     "Heights",
     "Identity",
     "KogutSusskind",
     "LinkMap",
+    "PEPSSweep",
     "PeriodicGaussian",
     "PlaquetteModes",
     "Smearing",

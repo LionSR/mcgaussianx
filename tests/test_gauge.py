@@ -12,6 +12,7 @@ import pytest
 import scipy.sparse as sp
 from gaussianx.geometry import forward_laplacian
 from gaussianx.operator.local import Kinetic
+from gaussianx.vqs.conditional import Amplitude
 from scipy.sparse.linalg import eigsh
 
 import mcgaussianx as mc
@@ -21,9 +22,13 @@ from mcgaussianx.gauge import (
     U1,
     GaugeLattice,
     GaugeMatter,
+    GaussianPEPS,
     KogutSusskind,
+    PEPSSweep,
     Smearing,
     color_charge,
+    laplacian,
+    link_moves,
     mesons,
     one_body,
     rotate,
@@ -442,3 +447,31 @@ def test_spin_correlations():
     singlet = spin_correlations(one_body(GaugeMatter(lattice, (odd, odd), 3).state(hopping=1.0), theta))
     assert abs(singlet[0, 1]) > 1e-3
     np.testing.assert_allclose(singlet.sum(1), 0, atol=1e-12)
+
+
+@pytest.mark.parametrize("group", [U1(), SU2()], ids=["U1", "SU2"])
+def test_gaussian_peps(group):
+    """The determinant is gauge invariant, and the low-rank derivatives and sweeps agree with the whole one."""
+    lattice = GaugeLattice((2, 3), group=group)
+    peps = GaussianPEPS(lattice, copies=2)
+    state = peps.state(key=jax.random.key(0))
+    links, g = lattice.random(jax.random.key(1)), group.random(jax.random.key(2), (lattice.n_sites,))
+    x, y = lattice.links.T
+    turned = group.multiply(group.multiply(g[x], links), group.inverse(g[y]))
+    value = state.log_probability(links)
+    np.testing.assert_allclose(state.log_probability(turned), value, atol=1e-10)
+    # Not a bound method of the PEPS, so that `laplacian` differentiates the whole determinant.
+    general = Amplitude(state.params, lambda params, theta: peps.log_psi(params, theta))
+    np.testing.assert_allclose(laplacian(state, links, lattice), laplacian(general, links, lattice), rtol=1e-9)
+    sweep = PEPSSweep(link_moves(lattice)[0], 2)
+    moved, log_p, rate = sweep.advance(state, jnp.asarray(0.5), links, value, jax.random.key(3))
+    assert rate > 0
+    np.testing.assert_allclose(log_p, state.log_probability(moved), atol=1e-9)
+
+
+def test_gaussian_peps_prefers_no_flux():
+    """The first state is more likely with all plaquettes at 1 than at -1."""
+    lattice = GaugeLattice((4, 4))
+    state = GaussianPEPS(lattice).state(0.3)
+    ordered, flux = (state.log_probability(lattice.uniform(sign)) for sign in (1, -1))
+    assert ordered > flux

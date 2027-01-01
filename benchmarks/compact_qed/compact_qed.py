@@ -153,7 +153,8 @@ def trace_fermions(args):
 def spin_order(lattice: GaugeLattice, spins: np.ndarray, densities: np.ndarray) -> tuple[dict, list]:
     """Correlation ratio of Eq. (38) with its error, and the correlations of Eq. (37) for every displacement.
 
-    `spins[chain, dx, dy]` is averaged over the sites and `densities[chain, species, site]` over the draws.
+    Both are averages over the draws of every chain: `spins[chain, dx, dy]`, also averaged over the sites, and
+    `densities[chain, species, site]`.
     """
     k = 2 * np.pi / lattice.shape[0]
     d = np.stack(np.indices(lattice.shape))
@@ -164,13 +165,14 @@ def spin_order(lattice: GaugeLattice, spins: np.ndarray, densities: np.ndarray) 
     def ratio(c):
         return 1 - np.sum(near * c) / np.sum(order * c)
 
-    def disconnected(n):
-        product = np.einsum("sx,sy->xy", n, n) - np.outer(n.sum(0), n.sum(0)) / len(n)
+    def disconnected(density):
+        total = density.sum(0)
+        product = np.einsum("sx,sy->xy", density, density) - np.outer(total, total) / len(density)
         return displaced(lattice, product)
 
-    n = len(spins)
-    others = lambda v: (v.sum(0) - v) / (n - 1)  # the mean without each chain
-    jackknife = lambda v: np.sqrt((n - 1) / n * np.sum((v - v.mean(0)) ** 2, axis=0))
+    chains = len(spins)
+    others = lambda v: (v.sum(0) - v) / (chains - 1)  # the mean without each chain
+    jackknife = lambda v: np.sqrt((chains - 1) / chains * np.sum((v - v.mean(0)) ** 2, axis=0))
     mean, left = spins.mean(0), others(spins)
     row = {"afm_ratio": ratio(mean), "afm_ratio_error": jackknife(np.array([ratio(c) for c in left]))}
     connected = mean - disconnected(densities.mean(0))
@@ -241,7 +243,7 @@ def run(args) -> None:
     }
     correlations = []
     if args.spins:
-        spins, densities = (np.asarray(values.pop(k)).mean(0) for k in ("spins", "densities"))
+        spins, densities = (np.asarray(values.pop(k)).mean(1) for k in ("spins", "densities"))
         order, correlations = spin_order(lattice, spins, densities)
         row |= order
     for name, v in values.items():
@@ -409,6 +411,8 @@ if __name__ == "__main__":
             parser.error("finite_density needs --mu or --imbalance, and the other models have neither")
         if args.backflow and args.model != "two_flavors":
             parser.error("--backflow is for two_flavors")
+        if args.spins and (args.model != "two_flavors" or args.backflow):
+            parser.error("--spins is for two_flavors without --backflow")
         if args.smaller and not args.backflow:
             parser.error("--smaller needs --backflow")
         if args.mass and args.model != "finite_density":

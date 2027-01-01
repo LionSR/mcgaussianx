@@ -165,7 +165,8 @@ class GaugeLattice:
     def wilson_loops(self, theta: Array, width: int, height: int) -> Array:
         """Traces around all rectangles, divided by the number of colors, of shape `(planes, n_sites)`.
 
-        A rectangle has its corner at a site, and `width` links along the first axis of its plane, see `planes`.
+        A rectangle has its corner at a site, `width` links along the first axis of its plane and `height` along the
+        second, see `planes`.
         """
         wide, high = self.strings(theta, width), self.strings(theta, height)
         traces = []
