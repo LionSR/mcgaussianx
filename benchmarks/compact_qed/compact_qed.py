@@ -278,9 +278,10 @@ def collect_density(rows: list[dict], data: Path) -> None:
     """
     published, fixed = {}, {}
     for r in ex.read_rows(HERE / "published_density.csv"):
-        published.setdefault((int(r["L"]), float(r["g2"]), float(r["mass"])), {})[int(r["imbalance"])] = float(
-            r["energy"]
-        )
+        # The massive case of the paper, m=1, is compared with m=0.5 after a shift by half of the sites, see README.md.
+        L, mass = int(r["L"]), float(r["mass"])
+        energies = published.setdefault((L, float(r["g2"]), mass / 2), {})
+        energies[int(r["imbalance"])] = float(r["energy"]) - mass * L**2 / 2
     for r in rows:
         if r["mu"] == 0:
             energies = fixed.setdefault((r["L"], r["g2"], r["mass"]), {})
