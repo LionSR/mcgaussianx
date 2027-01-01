@@ -6,6 +6,28 @@ $$
 H=\frac{g^2}{2}\sum_\ell E_\ell^2+\lambda\sum_p(1-\cos B_p)+\frac t2\thinspace (\text{hopping with staggered signs})+m\sum_x(-1)^x n_x
 $$
 
+## Scope
+
+This record follows the [reproduction protocol](https://sirui-lu.com/gaussianx/benchmarks/protocol/) of gaussianx. The table was written on 2027-01-01, after the calculations, when the record was brought into this form. The versions are v1 of all three papers.
+
+| Target | What the authors calculate | Here |
+|---|---|---|
+| [2607.26131](https://arxiv.org/abs/2607.26131), Fig. 9 | four terms of the energy, $L=4$, 6, 8, along $\lambda=4/g^2$ | compared, except $g^2=0.1$ and one row with wrong labels |
+| Fig. 6 | total energy during the training, $L=4$, 6, 8 | compared for the final energies at four couplings |
+| Table I | energies at $g^2=20$ on 4×4 | compared |
+| Figs. 4, 5 | flux on a grid of $g^2$ and $\lambda$, two starts | partial: the couplings of 2607.26132 only |
+| Figs. 3, 7 | profiles in space on 4×4 | missing |
+| Figs. 1, 2, 8 | test of Gauss's law, training, variance | excluded: properties of their code and states |
+| [2607.26132](https://arxiv.org/abs/2607.26132), Fig. 2 | flux of two branches and their energies, $L=4$, 6 | compared for (a) and (b), and (c) missing since we find no two branches |
+| Fig. 3 | observables along $\lambda=4/g^2$, $L=4$, 6, 8 | compared, except $g^2=0.1$ |
+| [2612.19469](https://arxiv.org/abs/2612.19469), Figs. 5 (left), 10 | energy and its terms, $L=4$ to 14, ten couplings | partial: the total energy, nine couplings on 4×4, four on 8×8, one on 14×14 |
+| Table II | strong coupling on 4×4, and fermions in fixed links | compared for $g^2=20$ and the free fermions |
+| Fig. 4 | correlation function of mesons and its screening mass, $L=4$ to 26 | missing |
+| Figs. 2, 6 to 9, 11 | training, gauge invariance, timing, variance | excluded: properties of their code and states |
+| Fig. 5 (right) | terms of the energy next to a calculation without fermions | missing |
+
+All three reproductions are **partial**. No panel counts as matched, since our ansatz differs from theirs. The references are the released numbers, and a difference is ours minus theirs. Exact energies, added baryons, static charges and SU(3) are our own calculations and not part of a paper.
+
 ## Comparison with the released data
 
 The single terms agree at weak and intermediate coupling on 8×8. The total energies and the strong-coupling results do not.
@@ -179,15 +201,29 @@ Spriggs et al. ([arXiv:2612.19469](https://arxiv.org/abs/2612.19469), [data](htt
 
 All of ours are lower, at $g^2=4$ and 20 by no more than about two of their standard errors. At $g^2=2$ ours is lower by 0.006 on 6×6 and 8×8 too. `published_2612.19469.csv` has the released energies.
 
-On 8×8, with two seeds:
+On larger lattices:
 
-| $g^2$ | maps and backflow | arXiv:2612.19469 | difference |
+| $g^2$, on 8×8 unless noted | maps and backflow | arXiv:2612.19469 | difference |
 |---|---|---|---|
-| 0.2, 150 steps on 8×8 | 1.6978(3), 1.6927(3) | 1.8050(29) | 0.107 to 0.112 |
-| 0.2, 600 steps on 8×8 | 1.6882(2), 1.6904(2) | 1.8050(29) | 0.115 to 0.117 |
-| 0.4 | 1.5955(3), 1.5955(2) | 1.6376(17) | 0.042 |
-| 1 | 1.2822(1), 1.2823(1) | 1.2958(7) | 0.013 |
-| 2 | 0.7479(1), 0.7479(1) | 0.7541(19) | 0.006 |
+| 0.2, 150 steps on 8×8 | 1.6978(3), 1.6927(3) | 1.8050(29) | −0.107 to −0.112 |
+| 0.2, 600 steps on 8×8 | 1.6882(2), 1.6904(2) | 1.8050(29) | −0.115 to −0.117 |
+| 0.4 | 1.5955(3), 1.5955(2) | 1.6376(17) | −0.042 |
+| 0.4, `--hops 2` | 1.5899(1) | 1.6376(17) | −0.048 |
+| 1 | 1.2822(1), 1.2823(1) | 1.2958(7) | −0.014 |
+| 1, `--hops 2` | 1.28154(5) | 1.2958(7) | −0.014 |
+| 2 | 0.7479(1), 0.7479(1) | 0.7541(19) | −0.006 |
+| 1, `--hops 2`, 14×14 | 1.28141(3) | 1.2949(6) | −0.0135 |
+
+**12×12 and 14×14.** With `--hops 2`, momentum, 450 steps and the parameters of 8×8 at the start, the energy per site is the same on all larger lattices within 0.001:
+
+| $g^2$ | 8×8 | 12×12 | 14×14 | variance per site, 8×8, 12×12, 14×14 |
+|---|---|---|---|---|
+| 0.4 | 1.58993(8) | 1.59083(5), 1.59071(5) | the measurement failed | 0.007, 0.009 |
+| 1 | 1.28154(5) | 1.28139(3), 1.28146(3) | 1.28141(3) | 0.0036, 0.0034, 0.0034 |
+
+- At $g^2=0.4$ two hops lower the energy on 8×8 by 0.006 and the variance per site from 0.019 to 0.007. At $g^2=0.2$ they do not help: 1.6923(1), and 1.6895(1) with a regularization of 0.03, next to 1.6882(2) without hops.
+- On 14×14 at $g^2=0.4$ one of 256 new chains did not leave a region of high energy, which spoils the mean (R-hat 49). The minimization itself ended at 1.591. Such chains have a far lower $|\Psi|^2$ than the others. The program now replaces starts that are more than ten robust standard deviations below the median, and the file of this run is from before this change.
+- On 12×12 at $g^2=0.4$, 150 steps instead of 450 give 1.5909(1), and four times the chains 1.59086(4) (`data/repeated`).
 
 **Both calculations use the same Hamiltonian.** All prefactors and constants of their Eq. (1) agree with ours. Phases on the sites and signs of the links turn their hopping matrix into ours. For $U=1$ and $m=0.5$ on 4×4 the fermions have the energy −16.94427190999916 here and −16.944271909999316 in their Table 2. We also evaluated their released states with their released code and with the Hamiltonian of this package, on 128 of their 1024 samples on 4×4 at $g^2=0.2$, 0.4 and 1. The real part of every term agrees sample by sample, within $10^{-5}$ per site. The means are 1.784(13), 1.627(7) and 1.297(4), in agreement with their published energies. So the difference is one of the wavefunctions. Theirs has 68 parameters. The imaginary part of the electric energy differs by up to 0.002 per site for single samples, and we did not look for the cause. This comparison is not part of this folder.
 
@@ -379,28 +415,31 @@ The runs with a baryon have `--moving`. `--starts shifted` adds the determinants
 
 At $g^2=2$ and $m=0.1$ the 8×8 run, with only 150 steps on that lattice, is less converged than the others. An error of the wavefunction that is the same per site on every lattice would not be visible here.
 
-**Hops of whole sites correct one determinant, on larger lattices too.** `--hops 1` adds to the determinant those in which all fermions of one full site of the start have hopped to an empty neighbor, and `--hops 2` also those with two such hops. The amplitude of a hop depends on the occupations of its two sites, and the network adds to it. Energies per site at $m=0.1$ without baryons. Two seeds on 4×4, one on the others:
+**Hops of whole sites correct one determinant, up to 12×12.** `--hops 1` adds to the determinant those in which all fermions of one full site of the start have hopped to an empty neighbor, and `--hops 2` also those with two such hops. The amplitude of a hop depends on the occupations of its two sites, and the network adds to it. Energies per site at $m=0.1$ without baryons. Several values are different seeds:
 
 | lattice | $g^2$ | one determinant | `--hops 1` | `--hops 2` | `--starts pairs` |
 |---|---|---|---|---|---|
 | 4×4 | 2 | 1.1175(1), 1.1177(1) | 1.11550(4), 1.11544(4) | 1.11539(4), 1.11541(4) | 1.1154(1) |
-| 6×6 | 2 | 1.1174(1) | 1.11557(4) | 1.11549(3) | |
-| 8×8, `--smaller 4` | 2 | 1.1180(1) | 1.11576(3) | | |
+| 6×6 | 2 | 1.1174(1) | 1.11557(4) | 1.11549(3), 1.11547(3) | |
+| 8×8, `--smaller 4` | 2 | 1.1180(1) | 1.11576(3) | 1.11557(4), 1.11561(4) | |
+| 12×12, `--smaller 8` | 2 | | | 1.11597(3) | |
 | 4×4 | 4 | 0.3881(1), 0.3884(1) | 0.38741(3), 0.38748(4) | 0.38743(4), 0.38744(5) | 0.3875(1) |
-| 6×6 | 4 | 0.3881(1) | 0.38759(3) | 0.38740(2) | |
-| 8×8, `--smaller 4` | 4 | 0.3881(1) | 0.38785(4) | | |
+| 6×6 | 4 | 0.3881(1) | 0.38759(3) | 0.38740(2), 0.38743(2) | |
+| 8×8, `--smaller 4` | 4 | 0.3881(1) | 0.38785(4) | 0.38744(3), 0.38752(3) | |
+| 12×12, `--smaller 8` | 4 | | | 0.38762(3) | |
 
 The variance of the energy per site at $g^2=2$ and 4, means of the seeds:
 
 | lattice | one determinant | `--hops 1` | `--hops 2` |
 |---|---|---|---|
 | 4×4 | 0.011, 0.007 | 0.0013, 0.0009 | 0.0011, 0.0012 |
-| 6×6 | 0.010, 0.006 | 0.0022, 0.0016 | 0.0011, 0.0007 |
-| 8×8, `--smaller 4` | 0.017, 0.007 | 0.0032, 0.0031 | |
+| 6×6 | 0.010, 0.006 | 0.0022, 0.0016 | 0.0012, 0.0008 |
+| 8×8, `--smaller 4` | 0.017, 0.007 | 0.0032, 0.0031 | 0.0019, 0.0014 |
+| 12×12, `--smaller 8` | | | 0.0043, 0.0030 |
 
 - **The energy of `pairs` is reached with far fewer amplitudes, at a cost that is a polynomial in the volume.** On 4×4 all of the gain of `pairs` comes from exchanges between neighbors: with only these 32 exchanges the energies were 1.1154 and 0.3875, and with only the 32 others 1.1177 and 0.3883, one seed each. All 32 amplitudes had nearly the same modulus. That option and its runs are not part of the package.
-- **With `--hops 1` the variance per site grows with the lattice.** This is expected, although part of it on 8×8 may come from the short minimization. The state has at most one corrected place, while the number of places that need it grows with the volume. With `--hops 2` the variance per site does not grow from 4×4 to 6×6. Lattices much larger than 8×8 will need more hops, at a cost that grows as $V^h$.
-- **The 8×8 runs are not converged.** They have 150 steps on that lattice, and the energy still fell in the last stage. `--hops 2` was not run on 8×8.
+- **With `--hops 1` the variance per site grows with the lattice.** This is expected, although part of it on 8×8 may come from the short minimization. The state has at most one corrected place, while the number of places that need it grows with the volume. With `--hops 2` it is constant up to 6×6 and is four times larger on 12×12, where the energy per site is higher by 0.0004 at $g^2=2$ and 0.0002 at 4. Still larger lattices will need more hops, at a cost that grows as $V^h$.
+- The 8×8 runs without hops and with `--hops 1` have only 150 steps on that lattice, and their energy still fell in the last stage. Those with `--hops 2` have 450.
 - **A product of independent corrections is not allowed.** It would correct distant places independently, but it is not linear in the determinants, so it violates Gauss's law. The test of the gauge symmetry in `tests/test_joint.py` fails for it.
 
 **An added baryon needs hops from its site to every empty site.** All neighbors of an added baryon are full, so it cannot leave its site by hops along links. Energies per site with one baryon on 4×4 at $m=0.1$, two seeds each, one for `pairs`:
@@ -421,8 +460,24 @@ At $g^2=2$ this lowers the energy by 0.001 per site, below that of `pairs`. At $
 | 6×6 | 1.381(5) | 1.124(4) |
 | 4×4, `pairs` with momentum, one seed | 1.360(2) | 1.122(1) |
 | 4×4, `--hops 2 --moving` | 1.353(1) | 1.120(1) |
+| 6×6, `--hops 2 --moving` | 1.379(2) | 1.123(2) |
+| 8×8, `--hops 2 --moving` | 1.378(3) | 1.123(2) |
+| 12×12, `--hops 2 --moving` | 1.365(7) | 1.129(7) |
 
-The seeds on 4×4 differ by up to 0.0006 per site. A difference of 0.0003 per site on 6×6 would be 0.01 in total, so the change from 4×4 to 6×6 is not resolved. On 4×4 `pairs` changes the values by 0.005 if both forms are minimized with momentum. With plain steps `pairs` gives 1.382 and 1.139, so most of that difference comes from the minimization. `pairs` was not run on 6×6. The exact value at $g^2=2$ is not converged in the flux. At $m=0.5$ the single 6×6 run with one baryon has 0.7477(1) and −0.0656(1) per site at $g^2=2$ and 4.
+**With `--hops 2` the energy of a baryon does not depend on the size from 6×6 on, within 0.014.** At $g^2=2$ it is 0.026 larger than on 4×4. The rows with one determinant are less accurate, since their seeds on 4×4 differ by up to 0.0006 per site. On 4×4 `pairs` changes the values by 0.005 if both forms are minimized with momentum. With plain steps `pairs` gives 1.382 and 1.139, so most of that difference comes from the minimization. `pairs` was not run on 6×6. The exact value at $g^2=2$ is not converged in the flux. At $m=0.5$ the single 6×6 run with one baryon has 0.7477(1) and −0.0656(1) per site at $g^2=2$ and 4.
+
+### Three dimensions
+
+`--dimension 3` has the same Hamiltonian and ansatz on a cubic lattice, with $\lambda=4/g^2$ for the plaquettes of all three planes and the staggered signs of three dimensions. Energies per site on 4×4×4 at $m=0.1$ with `--hops 2`, 300 steps and two seeds:
+
+| $g^2$ | no baryon | one baryon | $E_1-E_0$, whole lattice | variance per site |
+|---|---|---|---|---|
+| 2 | 4.79860(7), 4.79870(5) | 4.82505(10), 4.82504(7) | 1.689(5) | 0.004, 0.007 |
+| 4 | 2.19561(11), 2.19576(7) | 2.21819(14), 2.21815(10) | 1.439(7) | 0.006, 0.011 |
+
+Another 450 steps for the second seed change the energies per site by at most 0.00014 and $E_1-E_0$ to 1.681(5) and 1.434(8) (`data/repeated`). There is no reference for these numbers. A baryon costs about 0.3 more than on the square lattice at the same couplings. The two files with `n30` are short tests.
+
+### Two baryons
 
 - **These energies do not show whether baryons attract or repel.** The table has $E_2-2E_1+E_0$ for the whole lattice, with statistical errors. On 4×4 it changes with the wavefunction, also in sign, and on 6×6 it is zero within two errors. Two baryons on 6×6 have 1.1945(1) and 0.4506(1) per site at $g^2=2$ and 4, one seed each.
 
@@ -436,6 +491,20 @@ The seeds on 4×4 differ by up to 0.0006 per site. A difference of 0.0003 per si
 - **Larger forms of one determinant did not help on 4×4 either.** At $g^2=2$, a sum of two or four determinants that each have a network gives 1.1181(1) and 1.1178(1) without momentum, although it lowers the energies on 2×2 by 0.005 and 0.007. With momentum, hops around the plaquettes next to a link, with amplitudes from the network, give 1.1177(1) and 1.1181(1) for two seeds, and 1.1176(1) with four times the steps. On 2×2, hidden fermions with extra rows and columns of the determinant did not change the energies. These options and their runs are not part of the package. On 2×2 two links join the same neighbors, so it is a poor test for larger lattices.
 - **Two moving baryons needed a better formula for small determinants.** Earlier versions took the second derivatives of the 6×6 determinants of the superposition from a factorization. For a few samples in $10^5$ they were wrong by orders of magnitude, in double precision too. In one test with 81920 samples the variance of the energy was 557 instead of 0.14, and minimizations with momentum diverged. Up to six rows the determinants are now sums of products. All runs above with two or more baryons, except those with momentum, are from before this change. Their final variances have no such outliers except in the failed run at $g^2=4$ with `pairs`, 11(11) per site, but their minimization may have been disturbed. Three or more moving SU(3) baryons, four or more of SU(2), and two moving SU(3) baryons with `pairs`, which need 9×9 determinants, still use the factorization. The last case with momentum failed at $g^2=2$: the final mean is 1.7×10¹⁰ per site, although the energies during the minimization were regular and ended at 1.2881. At $g^2=4$ the final measurement is regular, but the energies during the minimization had large outliers, so 0.5270 may not be the minimum. For random 9×9 matrices with three small singular values the second derivatives from the factorization are less accurate, by up to $10^{-6}$ of their size. That this caused the failure was not tested on the samples of the run.
 - **Failed runs.** With `shifted` and one baryon at $g^2=4$ both seeds ended at 0.677 and 0.673, 0.21 above the other runs, with the fermions of the wrong vacuum. Without a baryon `shifted` gives 1.1180(1) and 1.1200(7) at $g^2=2$ and 0.3893(1) and 0.3901(1) at $g^2=4$, no better than one set. An earlier version of the program failed with `pairs` at $g^2=4$, with 0.398(2) and 0.531. The runs in the table are from the current sampler of the fermions.
+
+## Cost
+
+One A100 per run up to 8×8, and the four of one node for 12×12, 14×14 and the second seed in three dimensions, in double precision. GPU hours contain compilation, repeated and failed runs, but not the development of the ansatz:
+
+| Runs | GPU hours |
+|---|---|
+| SU(2) with fermions, up to 8×8 | 94 |
+| SU(2), 12×12 | 111 |
+| SU(2), 14×14, two runs | 61 |
+| SU(3), 2×2 and 4×4 | 263 |
+| SU(3), 6×6 and 8×8 | 231 |
+| SU(3), 12×12, four runs | 211 |
+| SU(3), 4×4×4 | 151 |
 
 ## Commands
 
@@ -455,6 +524,7 @@ python su2_matter.py run --colors 3 --hops 2 --g2 4 --mass 0.1 --L 12 --smaller 
 python su2_matter.py run --colors 3 --starts pairs --g2 4 --mass 0.1 --L 2 --maps --backflow --single --draws 64    # 8 minutes
 python sectors.py --g2 4    # 10 minutes
 python su2_matter.py run --g2 4 --mass 2 --L 4 --charges 0 9 --string --maps --backflow --single --chunk 32 --draws 64    # 55 minutes
+python su2_matter.py run --colors 3 --dimension 3 --hops 2 --g2 4 --mass 0.1 --L 4 --maps --backflow --backflow-steps 300 --single --momentum 0.9 --shift 0.01 --chunk 8 --draws 64    # 2.6 hours on four A100
 python su2_matter.py collect data
 python phase_diagram.py flux --g2 0.2 --lam -0.05 --start 1 --L 6 --maps --chunk 64    # 10 minutes
 python plot.py figure.pdf
